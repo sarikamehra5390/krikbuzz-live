@@ -7,6 +7,7 @@ import helmet from "helmet";
 import { prisma } from "./config/prisma.js";
 
 import authRoutes from "./routes/auth.routes.js";
+import matchRoutes from "./routes/match.routes.js";
 
 const app = express();
 
@@ -43,6 +44,10 @@ app.get("/api/db-check", async (req, res, next) => {
         next(error);
     }
 });
+
+// Match routes 
+app.use("/api/matches", matchRoutes);
+
 
 // Handle unknown routes
 app.use((req, res) => {
