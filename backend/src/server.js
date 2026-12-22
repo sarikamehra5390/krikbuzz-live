@@ -6,6 +6,8 @@ import cors from "cors";
 import helmet from "helmet";
 import { prisma } from "./config/prisma.js";
 
+import authRoutes from "./routes/auth.routes.js";
+
 const app = express();
 
 // Security middleware
@@ -18,6 +20,8 @@ app.use(cors({
 
 // Parse JSON requests
 app.use(express.json());
+
+app.use("/api/auth", authRoutes)
 
 // Health check
 app.get("/api/health", (req, res) => {
