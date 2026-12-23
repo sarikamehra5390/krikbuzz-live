@@ -4,25 +4,34 @@ import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
+import { createServer } from "node:http";
+
 import { prisma } from "./config/prisma.js";
 
 import authRoutes from "./routes/auth.routes.js";
 import matchRoutes from "./routes/match.routes.js";
+
+import { startDemoSimulator } from "./services/simulator/simulator.service.js";
+
+import {
+    attachWebSocketServer
+} from "./services/websocket/websocket.service.js";
 
 const app = express();
 
 // Security middleware
 app.use(helmet());
 
-// Allow frontend requests
+// CORS
 app.use(cors({
     origin: process.env.CLIENT_URL || "http://localhost:5173"
 }));
 
-// Parse JSON requests
+// JSON middleware
 app.use(express.json());
 
-app.use("/api/auth", authRoutes)
+// Auth routes
+app.use("/api/auth", authRoutes);
 
 // Health check
 app.get("/api/health", (req, res) => {
@@ -31,7 +40,7 @@ app.get("/api/health", (req, res) => {
     });
 });
 
-// Database connection check
+// Database check
 app.get("/api/db-check", async (req, res, next) => {
     try {
         await prisma.$queryRaw`SELECT 1`;
@@ -45,11 +54,10 @@ app.get("/api/db-check", async (req, res, next) => {
     }
 });
 
-// Match routes 
+// Match routes
 app.use("/api/matches", matchRoutes);
 
-
-// Handle unknown routes
+// 404 handler
 app.use((req, res) => {
     res.status(404).json({
         error: "Route not found"
@@ -67,6 +75,15 @@ app.use((err, req, res, next) => {
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
+// Create one HTTP server for Express and WebSockets
+const server = createServer(app);
+
+// Attach WebSocket server
+attachWebSocketServer(server);
+
+// Start server
+server.listen(PORT, () => {
     console.log(`Krikbuzz API is running on port ${PORT}`);
+
+   startDemoSimulator();
 });
