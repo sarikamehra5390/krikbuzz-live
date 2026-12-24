@@ -3,19 +3,40 @@ import { prisma } from "../../config/prisma.js";
 
 // Scoring configuration
 const POINTS_FOR_CORRECT_PREDICTION = 10;
+const POINTS_FOR_ADJACENT_PREDICTION = 3;
 const LEGAL_BALLS_PER_OVER = 6;
 
-// Determine the actual bucket based on total runs
+// Determine actual bucket based on total runs
 const getRunsBucket = (totalRuns) => {
     if (totalRuns <= 5) {
-        return "0.5";
+        return "0-5";
     }
 
     if (totalRuns <= 10) {
-        return "0.6";
+        return "6-10";
     }
 
     return "11+";
+};
+
+// Calculate prediction points
+const calculatePoints = (predictedBucket, actualBucket) => {
+
+    if (predictedBucket === actualBucket) {
+        return POINTS_FOR_CORRECT_PREDICTION;
+    }
+
+    const adjacentBuckets = {
+        "0-5": ["6-10"],
+        "6-10": ["0-5", "11+"],
+        "11+": ["6-10"]
+    };
+
+    if (adjacentBuckets[predictedBucket]?.includes(actualBucket)) {
+        return POINTS_FOR_ADJACENT_PREDICTION;
+    }
+
+    return 0;
 };
 
 // Score a completed over
@@ -27,7 +48,7 @@ export const scoreCompletedOver = async ({
 
     return await prisma.$transaction(async (tx) => {
 
-        // 1. Count legal deliveries in this over
+        // 1. Count legal deliveries
         const legalBalls = await tx.ball.count({
             where: {
                 matchId,
@@ -37,7 +58,7 @@ export const scoreCompletedOver = async ({
             }
         });
 
-        // 2. Check whether the over is completed
+        // 2. Check whether over is completed
         if (legalBalls < LEGAL_BALLS_PER_OVER) {
             return {
                 scored: false,
@@ -45,7 +66,7 @@ export const scoreCompletedOver = async ({
             };
         }
 
-        // 3. Calculate total runs in this over
+        // 3. Calculate total runs
         const result = await tx.ball.aggregate({
             where: {
                 matchId,
@@ -59,10 +80,10 @@ export const scoreCompletedOver = async ({
 
         const totalRuns = result._sum.totalRuns ?? 0;
 
-        // 4. Determine actual runs bucket
+        // 4. Determine actual bucket
         const actualBucket = getRunsBucket(totalRuns);
 
-        // 5. Find all unscored predictions
+        // 5. Find unscored predictions
         const predictions = await tx.prediction.findMany({
             where: {
                 matchId,
@@ -72,19 +93,17 @@ export const scoreCompletedOver = async ({
             }
         });
 
-        // 6. Compare predictions and award points
+        // 6. Calculate and award points
         let correctPredictions = 0;
         let scoredPredictions = 0;
 
         for (const prediction of predictions) {
 
-            const isCorrect = prediction.bucket === actualBucket;
+            const points = calculatePoints(
+                prediction.bucket,
+                actualBucket
+            );
 
-            const points = isCorrect
-                ? POINTS_FOR_CORRECT_PREDICTION
-                : 0;
-
-            // Conditional update prevents duplicate scoring
             const updated = await tx.prediction.updateMany({
                 where: {
                     id: prediction.id,
@@ -99,13 +118,13 @@ export const scoreCompletedOver = async ({
             if (updated.count === 1) {
                 scoredPredictions++;
 
-                if (isCorrect) {
+                if (points === POINTS_FOR_CORRECT_PREDICTION) {
                     correctPredictions++;
                 }
             }
         }
 
-        // 7. Return scoring information
+        // 7. Return scoring result
         return {
             scored: true,
             matchId,

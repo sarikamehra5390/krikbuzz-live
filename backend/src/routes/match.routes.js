@@ -11,20 +11,45 @@ import {
 } from "../controllers/prediction.controller.js";
 
 import {
+    getLeaderboard
+} from "../controllers/leaderboard.controller.js";
+
+import {
+    sendChatMessage
+} from "../controllers/chat.controller.js";
+
+import {
     authenticateUser
 } from "../middleware/auth.middleware.js";
 
+import {
+    chatRateLimiter
+} from "../middleware/chatRateLimit.middleware.js";
+
 const router = express.Router();
 
+// Get all matches
 router.get("/", getAllMatches);
 
+// Get ball-by-ball data
 router.get("/:id/balls", getMatchBalls);
 
-// Protected prediction route
+// Submit prediction (authenticated)
 router.post(
     "/:id/predictions",
     authenticateUser,
     submitPrediction
+);
+
+// Get match leaderboard
+router.get("/:id/leaderboard", getLeaderboard);
+
+// Send fan chat message
+router.post(
+    "/:id/chat",
+    authenticateUser,
+    chatRateLimiter,
+    sendChatMessage
 );
 
 export default router;
