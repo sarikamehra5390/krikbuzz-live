@@ -85,5 +85,7 @@ attachWebSocketServer(server);
 server.listen(PORT, () => {
     console.log(`Krikbuzz API is running on port ${PORT}`);
 
-   startDemoSimulator();
+//    void startDemoSimulator().catch((error) => {
+//     console.error("Failed to start demo simulator:", error);
+// });
 });

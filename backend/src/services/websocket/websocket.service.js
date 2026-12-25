@@ -289,3 +289,39 @@ export const broadcastChatMessage = (message) => {
 
     return deliveredCount;
 };
+
+
+// Broadcast generated commentary to connected fans
+export const broadcastCommentary = (ball) => {
+
+    const room = rooms.get(ball.matchId);
+
+    if (!room || room.size === 0) {
+        return 0;
+    }
+
+    let deliveredCount = 0;
+
+    for (const client of room) {
+
+        if (client.ws.readyState !== WebSocket.OPEN) {
+            continue;
+        }
+
+        const sent = sendEvent(client.ws, {
+            type: "commentary",
+            matchId: ball.matchId,
+            ballId: ball.id,
+            seq: ball.seq,
+            commentary: ball.commentary,
+            commentaryStatus: ball.commentaryStatus
+        });
+
+        if (sent) {
+            deliveredCount++;
+        }
+    }
+
+    return deliveredCount;
+};
+

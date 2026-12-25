@@ -19,6 +19,10 @@ import {
 } from "../controllers/chat.controller.js";
 
 import {
+    askMatch
+} from "../controllers/ask.controller.js";
+
+import {
     authenticateUser
 } from "../middleware/auth.middleware.js";
 
@@ -34,7 +38,7 @@ router.get("/", getAllMatches);
 // Get ball-by-ball data
 router.get("/:id/balls", getMatchBalls);
 
-// Submit prediction (authenticated)
+// Submit prediction
 router.post(
     "/:id/predictions",
     authenticateUser,
@@ -50,6 +54,13 @@ router.post(
     authenticateUser,
     chatRateLimiter,
     sendChatMessage
+);
+
+// Ask questions about a match
+router.post(
+    "/:id/ask",
+    authenticateUser,
+    askMatch
 );
 
 export default router;
