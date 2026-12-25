@@ -1,6 +1,7 @@
 
 import { z } from "zod";
 import { prisma } from "../config/prisma.js";
+import { nextPredictionOver } from "../services/prediction/prediction.rules.js";
 
 const predictionSchema = z.object({
     innings: z.number().int().positive(),
@@ -64,9 +65,7 @@ export const submitPrediction = async (req, res, next) => {
         });
 
         // 5. Determine next eligible over
-        const expectedOver = latestBall
-            ? latestBall.overNumber + 1
-            : 1;
+        const expectedOver = nextPredictionOver(latestBall);
 
         if (over !== expectedOver) {
             return res.status(400).json({

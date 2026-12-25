@@ -51,7 +51,7 @@ const cleanCommentary = (commentary) => {
 };
 
 // Generate commentary for multiple deliveries in one API request
-export const generateCommentariesForBalls = async (balls) => {
+export const generateCommentariesForBalls = async (balls, fetchImpl = fetch) => {
 
     const apiKey = process.env.GROQ_API_KEY;
 
@@ -81,7 +81,7 @@ export const generateCommentariesForBalls = async (balls) => {
 
     try {
 
-        const response = await fetch(GROQ_API_URL, {
+        const response = await fetchImpl(GROQ_API_URL, {
             method: "POST",
 
             headers: {

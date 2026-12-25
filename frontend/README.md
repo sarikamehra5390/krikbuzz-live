@@ -1,16 +1,20 @@
-# React + Vite
+# Krikbuzz Live frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Responsive React and Vite match centre for the Krikbuzz Live API.
 
-Currently, two official plugins are available:
+## Local setup
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Set `VITE_API_URL=http://localhost:5000` in `.env.local` (already configured for local development), then run `npm install`, `npm run dev`, and `npm run build`.
 
-## React Compiler
+The frontend uses the public Vite API base URL only. Keep `JWT_SECRET`, `OPENAI_API_KEY`, and `GROQ_API_KEY` in the backend environment; never add them to `VITE_*` variables.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Integrated API routes
 
-## Expanding the ESLint configuration
+- `POST /api/auth/signup`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`
+- `GET /api/matches`, `GET /api/matches/:id/balls?since=SEQ`
+- `GET /api/matches/:id/leaderboard`, `POST /api/matches/:id/predictions`
+- `GET /api/matches/:id/chat?limit=50&before=MESSAGE_ID`, `POST /api/matches/:id/chat`
+- `POST /api/matches/:id/ask`
+- WebSocket `/ws?matchId=MATCH_ID&since=SEQ`
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+Chat history requires a bearer token and returns approved messages only. It accepts limits from 1 to 100 and an optional message ID cursor.

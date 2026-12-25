@@ -1,4 +1,6 @@
 
+import { consumeAiDailyBudget } from "./usage.service.js";
+
 const MODERATION_API_URL ="https://api.openai.com/v1/moderations"
 const MODERATION_MODEL = "omni-moderation-latest"
 const REQUEST_TIMEOUT_MS = 10000
@@ -13,7 +15,7 @@ export class ModerationServiceError extends Error {
 }
 
 // Moderation a fan chat message using OpenAI
-export const moderateMessage = async(text) => {
+export const moderateMessage = async(text, { fetchImpl = fetch, consumeBudget = consumeAiDailyBudget } = {}) => {
 
     const apiKey = process.env.OPENAI_API_KEY
 
@@ -22,6 +24,19 @@ export const moderateMessage = async(text) => {
         throw new ModerationServiceError(
             "AI moderation is not configured"
         )
+    }
+
+    try {
+        const budgetAvailable = await consumeBudget(
+            "moderation",
+            process.env.MODERATION_DAILY_AI_BUDGET || 10000
+        );
+        if (!budgetAvailable) {
+            throw new ModerationServiceError("Chat moderation daily request limit reached.");
+        }
+    } catch (error) {
+        if (error instanceof ModerationServiceError) throw error;
+        throw new ModerationServiceError("Chat moderation is temporarily unavailable.");
     }
 
     // create timeout controller
@@ -34,7 +49,7 @@ export const moderateMessage = async(text) => {
     try {
 
         // send moderation request 
-        const response = await fetch(MODERATION_API_URL, {
+        const response = await fetchImpl(MODERATION_API_URL, {
             method: "POST",
 
             headers: {

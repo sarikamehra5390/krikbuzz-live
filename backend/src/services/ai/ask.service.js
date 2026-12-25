@@ -1,5 +1,6 @@
 
 import { prisma } from "../../config/prisma.js";
+import { consumeAiDailyBudget } from "./usage.service.js";
 
 const GROQ_API_URL =
     "https://api.groq.com/openai/v1/chat/completions";
@@ -202,7 +203,7 @@ const buildMatchContext = async (matchId) => {
 
 
 // Answer common factual questions without using AI
-const answerFromDatabase = (question, context) => {
+export const answerFromDatabase = (question, context) => {
 
     const normalizedQuestion = question
         .toLowerCase()
@@ -272,11 +273,15 @@ const answerFromDatabase = (question, context) => {
             return "Batter statistics are not available yet.";
         }
 
-        const topScorer = [...batters].sort(
+        const ranked = [...batters].sort(
             (a, b) => b.runs - a.runs
-        )[0];
-
-        return `${topScorer.name} is the leading batter with ${topScorer.runs} runs.`;
+        );
+        const topRuns = ranked[0].runs;
+        const topScorers = ranked.filter((player) => player.runs === topRuns);
+        const names = topScorers.map((player) => player.name).join(" and ");
+        return topScorers.length === 1
+            ? `${names} is the leading batter with ${topRuns} runs.`
+            : `${names} are tied as the leading batters with ${topRuns} runs each.`;
     }
 
     // 8. Latest delivery
@@ -309,6 +314,12 @@ const askGroq = async (question, matchContext) => {
             "AI service is unavailable."
         );
     }
+
+    const budgetAvailable = await consumeAiDailyBudget(
+        "ask",
+        process.env.ASK_MATCH_DAILY_AI_BUDGET || 200
+    );
+    if (!budgetAvailable) throw new AskMatchServiceError("AI request limit reached.", 429);
 
     const controller = new AbortController();
 
@@ -427,7 +438,7 @@ export const askMatchQuestion = async ({
     const matchContext = await buildMatchContext(matchId);
 
     // 2. Check if there are any deliveries
-    if (matchContext.score.legalBalls === 0) {
+    if (!matchContext.latestDelivery) {
         return {
             answer: "There is no ball-by-ball data available for this match yet."
         };

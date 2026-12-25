@@ -11,10 +11,11 @@ import { prisma } from "./config/prisma.js";
 import authRoutes from "./routes/auth.routes.js";
 import matchRoutes from "./routes/match.routes.js";
 
-import { startDemoSimulator } from "./services/simulator/simulator.service.js";
+import { startDemoSimulator, stopDemoSimulator } from "./services/simulator/simulator.service.js";
 
 import {
-    attachWebSocketServer
+    attachWebSocketServer,
+    closeWebSocketServer
 } from "./services/websocket/websocket.service.js";
 
 const app = express();
@@ -81,11 +82,25 @@ const server = createServer(app);
 // Attach WebSocket server
 attachWebSocketServer(server);
 
+let shuttingDown = false;
+const shutdown = async (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}; shutting down gracefully.`);
+    stopDemoSimulator();
+    await closeWebSocketServer();
+    await new Promise((resolve) => server.close(resolve));
+    await prisma.$disconnect();
+};
+
+process.once("SIGINT", () => { void shutdown("SIGINT"); });
+process.once("SIGTERM", () => { void shutdown("SIGTERM"); });
+
 // Start server
 server.listen(PORT, () => {
     console.log(`Krikbuzz API is running on port ${PORT}`);
 
-//    void startDemoSimulator().catch((error) => {
-//     console.error("Failed to start demo simulator:", error);
-// });
+   void startDemoSimulator().catch((error) => {
+    console.error("Failed to start demo simulator:", error);
+});
 });

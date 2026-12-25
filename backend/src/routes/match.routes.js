@@ -3,7 +3,8 @@ import express from "express";
 
 import {
     getAllMatches,
-    getMatchBalls
+    getMatchBalls,
+    simulateMatchDelivery
 } from "../controllers/match.controller.js";
 
 import {
@@ -15,7 +16,8 @@ import {
 } from "../controllers/leaderboard.controller.js";
 
 import {
-    sendChatMessage
+    sendChatMessage,
+    getChatHistory
 } from "../controllers/chat.controller.js";
 
 import {
@@ -23,7 +25,8 @@ import {
 } from "../controllers/ask.controller.js";
 
 import {
-    authenticateUser
+    authenticateUser,
+    authorizedRoles
 } from "../middleware/auth.middleware.js";
 
 import {
@@ -31,6 +34,13 @@ import {
 } from "../middleware/chatRateLimit.middleware.js";
 
 const router = express.Router();
+
+router.post(
+    "/:id/simulate",
+    authenticateUser,
+    authorizedRoles("ADMIN"),
+    simulateMatchDelivery
+);
 
 // Get all matches
 router.get("/", getAllMatches);
@@ -49,6 +59,12 @@ router.post(
 router.get("/:id/leaderboard", getLeaderboard);
 
 // Send fan chat message
+router.get(
+    "/:id/chat",
+    authenticateUser,
+    getChatHistory
+);
+
 router.post(
     "/:id/chat",
     authenticateUser,

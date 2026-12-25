@@ -155,3 +155,11 @@ model InningsSummary {
 
   @@unique([matchId, inningsNumber])
 }
+
+model AiUsageDaily {
+  day                 DateTime @id @db.Date
+  commentaryRequests  Int      @default(0)
+  askRequests         Int      @default(0)
+  moderationRequests  Int      @default(0)
+  updatedAt           DateTime @updatedAt
+}

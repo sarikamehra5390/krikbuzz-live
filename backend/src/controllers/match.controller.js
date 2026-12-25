@@ -1,5 +1,6 @@
 
 import { prisma } from "../config/prisma.js"
+import { simulateBall } from "../services/simulator/simulator.service.js";
 
 // GET /api/matches
 export const getAllMatches = async (req , res, next) => {
@@ -17,6 +18,21 @@ export const getAllMatches = async (req , res, next) => {
         next(error)
     }
 }
+
+// POST /api/matches/:id/simulate (ADMIN only at the route boundary)
+export const simulateMatchDelivery = async (req, res, next) => {
+    try {
+        const match = await prisma.match.findUnique({
+            where: { id: req.params.id },
+            select: { id: true, status: true }
+        });
+        if (!match) return res.status(404).json({ message: "Match not found" });
+        if (match.status !== "LIVE") return res.status(409).json({ message: "Simulation requires a live match" });
+        const ball = await simulateBall(match.id);
+        if (!ball) return res.status(409).json({ message: "Simulation is unavailable for this match" });
+        return res.status(201).json({ message: "Delivery simulated successfully", ball });
+    } catch (error) { next(error); }
+};
 
 //GET /api/matches/:id/balls?since=seq
 

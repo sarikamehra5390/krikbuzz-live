@@ -13,6 +13,7 @@ import {
 import {
     generateCommentariesForBalls
 } from "../ai/commentary.service.js";
+import { consumeAiDailyBudget } from "../ai/usage.service.js";
 
 
 // Demo players
@@ -35,10 +36,7 @@ const bowlers = [
 // Commentary batch configuration
 const COMMENTARY_BATCH_SIZE = 3;
 
-// Keep some API quota available for development testing
-const MAX_COMMENTARY_REQUESTS_PER_PROCESS = 90;
-
-let commentaryRequests = 0;
+const simulationLocks = new Map();
 
 // Commentary queue
 const pendingCommentaryBalls = [];
@@ -91,11 +89,19 @@ const generateFallbackCommentary = (ball) => {
         return `A wide delivery from ${ball.bowler} adds ${ball.totalRuns} extra run(s).`;
     }
 
+    if (ball.extraType === "NO_BALL") {
+        return `A no-ball from ${ball.bowler} adds ${ball.totalRuns} run(s).`;
+    }
+
+    if (ball.extraType === "BYE" || ball.extraType === "LEG_BYE" || ball.extraType === "PENALTY") {
+        return `${ball.extraType.replace("_", " ").toLowerCase()} adds ${ball.extras} extra run(s).`;
+    }
+
     if (ball.totalRuns === 0) {
         return `${ball.bowler} bowls a dot ball to ${ball.batter}.`;
     }
 
-    return `${ball.batter} scores ${ball.totalRuns} run(s) from the delivery.`;
+    return `${ball.batter} scores ${ball.runsOffBat} run(s) from the delivery.`;
 };
 
 
@@ -107,17 +113,15 @@ const processCommentaryBatch = async (balls) => {
     // 1. Attempt AI commentary generation
     try {
 
-        if (
-            commentaryRequests >=
-            MAX_COMMENTARY_REQUESTS_PER_PROCESS
-        ) {
+        const allowed = await consumeAiDailyBudget(
+            "commentary",
+            process.env.COMMENTARY_DAILY_AI_BUDGET || 90
+        );
+        if (!allowed) {
             throw new Error(
                 "Commentary API request budget exhausted."
             );
         }
-
-        // Count one request for the entire batch
-        commentaryRequests++;
 
         console.log(
             `Generating AI commentary for batch: ${balls[0].seq}-${balls[balls.length - 1].seq}`
@@ -305,11 +309,11 @@ const processOverScoring = async (ball) => {
 
 
 // Generate and save one ball
-export const simulateBall = async () => {
+const simulateBallUnlocked = async (matchId = "demo") => {
 
     const match = await prisma.match.findUnique({
         where: {
-            id: "demo"
+            id: matchId
         }
     });
 
@@ -320,7 +324,7 @@ export const simulateBall = async () => {
     // Get latest sequence number
     const latestBall = await prisma.ball.findFirst({
         where: {
-            matchId: "demo"
+            matchId
         },
 
         orderBy: {
@@ -333,7 +337,7 @@ export const simulateBall = async () => {
     // Count legal deliveries in current innings
     const legalBalls = await prisma.ball.count({
         where: {
-            matchId: "demo",
+            matchId,
             inningsNumber: match.currentInnings,
             isLegalDelivery: true
         }
@@ -370,7 +374,7 @@ export const simulateBall = async () => {
     const ball = await prisma.ball.create({
 
         data: {
-            matchId: "demo",
+            matchId,
             seq,
             inningsNumber: match.currentInnings,
             overNumber,
@@ -410,6 +414,19 @@ export const simulateBall = async () => {
 };
 
 
+// Serialize local simulator/admin requests per match. The database's unique
+// (matchId, seq) constraint remains the cross-instance safety net.
+export const simulateBall = async (matchId = "demo") => {
+    const previous = simulationLocks.get(matchId) || Promise.resolve();
+    const current = previous.catch(() => {}).then(() => simulateBallUnlocked(matchId));
+    simulationLocks.set(matchId, current);
+    try {
+        return await current;
+    } finally {
+        if (simulationLocks.get(matchId) === current) simulationLocks.delete(matchId);
+    }
+};
+
 // Start continuous simulation
 let simulatorTimer = null;
 let simulatorRunning = false;
@@ -421,6 +438,18 @@ export const startDemoSimulator = async () => {
         console.log("Demo simulator is already running");
         return;
     }
+
+    await prisma.match.upsert({
+        where: { id: "demo" },
+        update: { status: "LIVE" },
+        create: {
+            id: "demo",
+            teamA: "India",
+            teamB: "Australia",
+            status: "LIVE",
+            currentInnings: 1
+        }
+    });
 
     simulatorRunning = true;
 
@@ -486,7 +515,7 @@ const recoverPendingCommentary = async () => {
 
     const recentPendingBalls = await prisma.ball.findMany({
         where: {
-            matchId: "demo",
+            matchId,
             commentaryStatus: "PENDING"
         },
         orderBy: {

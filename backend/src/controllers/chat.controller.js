@@ -20,6 +20,46 @@ const chatSchema = z.object({
         .max(500, "Message cannot exceed 500 characters")
 });
 
+// GET /api/matches/:id/chat?limit=50&before=<messageId>
+export const getChatHistory = async (req, res, next) => {
+    try {
+        const matchId = req.params.id;
+        const parsedLimit = Number(req.query.limit ?? 50);
+        if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
+            return res.status(400).json({ message: "Limit must be between 1 and 100" });
+        }
+
+        const match = await prisma.match.findUnique({ where: { id: matchId }, select: { id: true } });
+        if (!match) return res.status(404).json({ message: "Match not found" });
+
+        let beforeDate;
+        if (req.query.before) {
+            const cursor = await prisma.chatMessage.findFirst({
+                where: { id: String(req.query.before), matchId, moderationStatus: "APPROVED" },
+                select: { createdAt: true }
+            });
+            if (!cursor) return res.status(400).json({ message: "Invalid chat cursor" });
+            beforeDate = cursor.createdAt;
+        }
+
+        const rows = await prisma.chatMessage.findMany({
+            where: {
+                matchId,
+                moderationStatus: "APPROVED",
+                ...(beforeDate ? { OR: [
+                    { createdAt: { lt: beforeDate } },
+                    { createdAt: beforeDate, id: { lt: String(req.query.before) } }
+                ] } : {})
+            },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            take: parsedLimit,
+            select: { id: true, matchId: true, userId: true, text: true, createdAt: true, user: { select: { name: true } } }
+        });
+        const messages = rows.reverse().map(({ user, ...message }) => ({ ...message, userName: user.name }));
+        return res.status(200).json({ messages, nextCursor: rows.length === parsedLimit ? rows[0]?.id ?? null : null });
+    } catch (error) { next(error); }
+};
+
 // Send a fan chat message
 export const sendChatMessage = async (req, res, next) => {
 
