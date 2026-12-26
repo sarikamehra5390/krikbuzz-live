@@ -39,6 +39,13 @@ enum ModerationStatus {
   BLOCKED
 }
 
+enum InningsSummaryStatus {
+  PENDING
+  PROCESSING
+  GENERATED
+  FAILED
+}
+
 model User {
   id           String   @id @default(cuid())
   name         String
@@ -48,6 +55,7 @@ model User {
 
   predictions Prediction[]
   messages    ChatMessage[]
+  pushSubscriptions PushSubscription[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -64,6 +72,7 @@ model Match {
   predictions Prediction[]
   messages     ChatMessage[]
   summaries    InningsSummary[]
+  pushSubscriptions PushSubscription[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -95,6 +104,7 @@ model Ball {
   commentaryStatus CommentaryStatus @default(PENDING)
 
   match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  pushDeliveries PushDelivery[]
 
   createdAt DateTime @default(now())
 
@@ -148,6 +158,7 @@ model InningsSummary {
 
   summary    String
   highlights String[]
+  status     InningsSummaryStatus @default(PENDING)
 
   match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
 
@@ -156,10 +167,47 @@ model InningsSummary {
   @@unique([matchId, inningsNumber])
 }
 
+model SimulatorLease {
+  id        String   @id @default("demo")
+  owner     String
+  expiresAt DateTime
+  updatedAt DateTime @updatedAt
+}
+
 model AiUsageDaily {
   day                 DateTime @id @db.Date
   commentaryRequests  Int      @default(0)
   askRequests         Int      @default(0)
   moderationRequests  Int      @default(0)
+  summaryRequests     Int      @default(0)
   updatedAt           DateTime @updatedAt
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  matchId   String?
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  match     Match?   @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  deliveries PushDelivery[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([matchId])
+}
+
+model PushDelivery {
+  id             String   @id @default(cuid())
+  ballId         String
+  subscriptionId String
+  ball           Ball             @relation(fields: [ballId], references: [id], onDelete: Cascade)
+  subscription   PushSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  createdAt      DateTime @default(now())
+
+  @@unique([ballId, subscriptionId])
+  @@index([subscriptionId])
 }

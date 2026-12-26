@@ -85,3 +85,18 @@ export const getMatchBalls = async (req, res, next) => {
         next(error)  
     }
 }
+
+// GET /api/matches/:id/summaries
+export const getInningsSummaries = async (req, res, next) => {
+    try {
+        const matchId = req.params.id;
+        const match = await prisma.match.findUnique({ where: { id: matchId }, select: { id: true } });
+        if (!match) return res.status(404).json({ message: "Match not found" });
+        const summaries = await prisma.inningsSummary.findMany({
+            where: { matchId },
+            orderBy: { inningsNumber: "desc" },
+            take: 6
+        });
+        return res.status(200).json({ matchId, summaries });
+    } catch (error) { next(error); }
+};

@@ -14,6 +14,10 @@ import {
     generateCommentariesForBalls
 } from "../ai/commentary.service.js";
 import { consumeAiDailyBudget } from "../ai/usage.service.js";
+import { randomUUID } from "node:crypto";
+import { generateInningsSummary, recoverPendingInningsSummaries } from "../ai/innings-summary.service.js";
+import { notifyWicket } from "../push/push.service.js";
+import { createSimulatorLeaseManager } from "./lease-manager.js";
 
 
 // Demo players
@@ -46,6 +50,16 @@ let commentaryFlushTimer = null;
 let forceCommentaryFlush = false;
 
 const COMMENTARY_FLUSH_DELAY_MS = 6000;
+const DEMO_OVERS_PER_INNINGS = 20;
+const MAX_WICKETS_PER_INNINGS = 10;
+const SIMULATOR_OWNER = `${process.env.HOSTNAME || "krikbuzz"}-${process.pid}-${randomUUID()}`;
+const SIMULATOR_LEASE_MS = 15000;
+const simulatorLease = createSimulatorLeaseManager({ transaction: (callback) => prisma.$transaction(callback), owner: SIMULATOR_OWNER, ttlMs: SIMULATOR_LEASE_MS });
+const renewSimulatorLease = () => simulatorLease.renew();
+const releaseSimulatorLease = async () => {
+    try { await simulatorLease.release(); }
+    catch (error) { console.error("Unable to release simulator lease:", error.message); }
+};
 
 // Generate a random delivery
 const generateRandomBall = () => {
@@ -310,90 +324,76 @@ const processOverScoring = async (ball) => {
 
 // Generate and save one ball
 const simulateBallUnlocked = async (matchId = "demo") => {
+    const result = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`match:${matchId}:simulator`}))`;
+        const match = await tx.match.findUnique({ where: { id: matchId } });
+        if (!match || match.status !== "LIVE") return { ball: null, endedInnings: null };
 
-    const match = await prisma.match.findUnique({
-        where: {
-            id: matchId
+        const inningsNumber = match.currentInnings;
+        const battingPlayers = inningsNumber % 2 === 1 ? batters : bowlers;
+        const bowlingPlayers = inningsNumber % 2 === 1 ? bowlers : batters;
+        const [legalBalls, wickets, latestBall] = await Promise.all([
+            tx.ball.count({ where: { matchId, inningsNumber, isLegalDelivery: true } }),
+            tx.ball.count({ where: { matchId, inningsNumber, isWicket: true } }),
+            tx.ball.findFirst({ where: { matchId }, orderBy: { seq: "desc" }, select: { seq: true } })
+        ]);
+        const finishInnings = async () => {
+            await tx.inningsSummary.upsert({
+                where: { matchId_inningsNumber: { matchId, inningsNumber } },
+                create: { matchId, inningsNumber, summary: "Summary is being prepared.", highlights: [], status: "PENDING" },
+                update: {}
+            });
+            await tx.match.update({ where: { id: matchId }, data: { currentInnings: { increment: 1 }, status: "LIVE" } });
+            return inningsNumber;
+        };
+
+        if (legalBalls >= DEMO_OVERS_PER_INNINGS * 6 || wickets >= MAX_WICKETS_PER_INNINGS) {
+            return { ball: null, endedInnings: await finishInnings() };
         }
-    });
 
-    if (!match || match.status !== "LIVE") {
-        return null;
-    }
-
-    // Get latest sequence number
-    const latestBall = await prisma.ball.findFirst({
-        where: {
-            matchId
-        },
-
-        orderBy: {
-            seq: "desc"
-        }
-    });
-
-    const seq = (latestBall?.seq ?? 0) + 1;
-
-    // Count legal deliveries in current innings
-    const legalBalls = await prisma.ball.count({
-        where: {
+        const outcome = generateRandomBall();
+        const isWide = outcome === "WIDE";
+        const isWicket = outcome === "WICKET";
+        const runsOffBat = typeof outcome === "number" ? outcome : 0;
+        const extras = isWide ? 1 : 0;
+        const extraType = isWide ? "WIDE" : null;
+        const isLegalDelivery = !isWide;
+        const overNumber = Math.floor(legalBalls / 6) + 1;
+        const deliveryNumber = (legalBalls % 6) + 1;
+        const ball = await tx.ball.create({ data: {
             matchId,
-            inningsNumber: match.currentInnings,
-            isLegalDelivery: true
-        }
-    });
-
-    const overNumber = Math.floor(legalBalls / 6) + 1;
-
-    const deliveryNumber = (legalBalls % 6) + 1;
-
-    const outcome = generateRandomBall();
-
-    let runsOffBat = 0;
-    let extras = 0;
-    let extraType = null;
-    let isLegalDelivery = true;
-    let isWicket = false;
-
-    if (outcome === "WIDE") {
-
-        extras = 1;
-        extraType = "WIDE";
-        isLegalDelivery = false;
-
-    } else if (outcome === "WICKET") {
-
-        isWicket = true;
-
-    } else {
-
-        runsOffBat = outcome;
-    }
-
-    // Save the ball in PostgreSQL
-    const ball = await prisma.ball.create({
-
-        data: {
-            matchId,
-            seq,
-            inningsNumber: match.currentInnings,
+            seq: (latestBall?.seq ?? 0) + 1,
+            inningsNumber,
             overNumber,
             deliveryNumber,
-            batter: batters[0],
-            bowler: bowlers[0],
+            batter: battingPlayers[0],
+            bowler: bowlingPlayers[0],
             runsOffBat,
             extras,
             totalRuns: runsOffBat + extras,
             extraType,
             isLegalDelivery,
             isWicket,
-            dismissedPlayer: isWicket ? batters[0] : null,
+            dismissedPlayer: isWicket ? battingPlayers[0] : null,
             wicketType: isWicket ? "BOWLED" : null
-        }
+        } });
+        const nextLegalBalls = legalBalls + Number(isLegalDelivery);
+        const nextWickets = wickets + Number(isWicket);
+        const endedInnings = nextLegalBalls >= DEMO_OVERS_PER_INNINGS * 6 || nextWickets >= MAX_WICKETS_PER_INNINGS
+            ? await finishInnings()
+            : null;
+        return { ball, endedInnings };
     });
+
+    const { ball, endedInnings } = result;
+    if (endedInnings !== null) {
+        void generateInningsSummary(matchId, endedInnings).catch((error) => console.error("Innings summary failed:", error.message));
+    }
+    if (!ball) return null;
 
     // FIRST: Broadcast the ball immediately
     broadcastBall(ball);
+    if (ball.isWicket) void notifyWicket(ball).catch((error) => console.error("Wicket notification failed:", error.message));
 
     console.log(
         `Ball ${ball.seq}: ${ball.totalRuns} runs | ${overNumber}.${deliveryNumber}`
@@ -455,14 +455,16 @@ export const startDemoSimulator = async () => {
 
     console.log("Demo cricket simulator started");
 
+    const isLeader = await renewSimulatorLease();
+
     // Recover unfinished commentary from previous sessions
-    try {
-        await recoverPendingCommentary();
-    } catch (error) {
-        console.error(
-            "Unable to recover pending commentary:",
-            error.message
-        );
+    if (isLeader) {
+        try {
+            await recoverPendingCommentary();
+            await recoverPendingInningsSummaries("demo");
+        } catch (error) {
+            console.error("Unable to recover pending AI work:", error.message);
+        }
     }
 
     const runNextBall = async () => {
@@ -472,7 +474,7 @@ export const startDemoSimulator = async () => {
         }
 
         try {
-            await simulateBall();
+            if (await renewSimulatorLease()) await simulateBall("demo");
         } catch (error) {
             console.error("Simulator error:", error);
         }
@@ -502,6 +504,8 @@ export const stopDemoSimulator = () => {
         simulatorTimer = null;
     }
 
+    void releaseSimulatorLease();
+
     console.log("Demo simulator stopped");
 };
 
@@ -509,6 +513,8 @@ export const stopDemoSimulator = () => {
 
 
 const recoverPendingCommentary = async () => {
+
+    const matchId = "demo";
 
     // Recover only the latest 6 pending deliveries for AI
     const MAX_RECOVERY_BALLS = 6;

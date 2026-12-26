@@ -18,6 +18,7 @@ Base URL defaults to `http://localhost:5000`. Protected requests send `Authoriza
 |---|---|---|---|
 | GET | `/api/matches` | Public | `{ matches }` |
 | GET | `/api/matches/:id/balls?since=SEQ` | Public | `{ balls }`, increasing `seq`, each `seq > since` |
+| GET | `/api/matches/:id/summaries` | Public | `{ matchId, summaries }`, most recent six completed innings summaries |
 | WS | `/ws?matchId=ID&since=SEQ` | Public | `ready`, then `ball`, `commentary`, and approved `chat` events |
 | POST | `/api/matches/:id/simulate` | ADMIN | `201`, `{ message, ball }` |
 
@@ -33,8 +34,19 @@ WebSocket `ready` is a handshake sent after initial replay; it is not a delivery
 | POST | `/api/matches/:id/chat` | Bearer | `201`, `{ chatMessage, deliveredCount }`; body `{ text }`, max 500 chars |
 | POST | `/api/matches/:id/ask` | Bearer | `{ answer }`; body `{ question }`, max 500 chars |
 
+## Wicket notifications
+
+| Method | Path | Access | Result |
+|---|---|---|---|
+| GET | `/api/push/config` | Public | `{ enabled, publicKey }`; only the VAPID public key is returned |
+| GET | `/api/push/subscriptions` | Bearer | `{ subscriptions }` for the authenticated account |
+| POST | `/api/push/subscriptions` | Bearer | `201`, `{ subscription }`; body is a browser PushSubscription JSON object with optional `matchId` |
+| DELETE | `/api/push/subscriptions/:id` | Bearer | `{ removed }`; only the caller's subscription is removed |
+
+The browser asks for permission only after the user selects Enable wicket alerts. Persisted wickets trigger notifications asynchronously. Duplicate deliveries are suppressed by the `(ballId, subscriptionId)` database key; expired provider endpoints are removed.
+
 Chat may return `400`, `401`, `404`, `422` for moderation rejection, `429` after five requests in ten seconds, or `503` when moderation is unavailable. Moderation fails closed. Prediction duplicates return `409`; a closed/wrong target is rejected by the backend.
 
 ## Current contract limitations
 
-Login/signup and most data responses are contract-compatible. `POST /api/auth/logout` cannot revoke a stateless JWT. Pagination uses an exclusive `before` message ID cursor. The load script writes deliveries and is guarded so it only runs when `ALLOW_DATABASE_LOAD_TEST=1` is set.
+Login/signup and most data responses are contract-compatible. `POST /api/auth/logout` cannot revoke a stateless JWT. Pagination uses an exclusive `before` message ID cursor. The 50-client load script writes deliveries and is guarded so it only runs when `ALLOW_DATABASE_LOAD_TEST=1` is set. Redis is optional; without it, cross-instance events and shared rate limiting are unavailable.

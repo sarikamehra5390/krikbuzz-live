@@ -1,0 +1,2 @@
+ALTER TABLE "AiUsageDaily"
+ADD COLUMN "summaryRequests" INTEGER NOT NULL DEFAULT 0;

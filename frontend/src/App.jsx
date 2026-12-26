@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, ArrowDown, ArrowUpRight, CircleHelp, LogOut, Menu, MessageCircle, RefreshCw, Send, ShieldCheck, Sparkles, Trophy, X } from "lucide-react";
+import { Activity, ArrowDown, ArrowUpRight, Bell, CircleHelp, LogOut, Menu, MessageCircle, Mic, RefreshCw, Send, ShieldCheck, Sparkles, Trophy, X } from "lucide-react";
 import { clearToken, getCurrentUser, getToken, logout } from "./services/auth";
 import { apiRequest, apiUrl, friendlyError } from "./services/api";
+import { loadOfflineScorecard, saveOfflineScorecard } from "./services/offlineScorecard";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
 import "./App.css";
@@ -17,6 +18,8 @@ function App() {
   const [authMode, setAuthMode] = useState("login");
   const [matches, setMatches] = useState([]);
   const [match, setMatch] = useState(null);
+  const [summaries, setSummaries] = useState([]);
+  const [summaryState, setSummaryState] = useState("idle");
   const [balls, setBalls] = useState([]);
   const [historyMatchId, setHistoryMatchId] = useState("");
   const [matchLoading, setMatchLoading] = useState(true);
@@ -35,6 +38,18 @@ function App() {
   const [conversation, setConversation] = useState([]);
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState("");
+  const [voiceState, setVoiceState] = useState("idle");
+  const [voiceNote, setVoiceNote] = useState("");
+  const [offlineSnapshot, setOfflineSnapshot] = useState(null);
+  const [offlineLoading, setOfflineLoading] = useState(true);
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [installPrompt, setInstallPrompt] = useState(null);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushConfigured, setPushConfigured] = useState(false);
+  const [pushSupported] = useState("serviceWorker" in navigator && "PushManager" in window && "Notification" in window);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushNote, setPushNote] = useState("");
+  const [pushSubscriptionId, setPushSubscriptionId] = useState(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [showAllBalls, setShowAllBalls] = useState(false);
@@ -45,7 +60,37 @@ function App() {
   const chatIds = useRef(new Set());
   const earlyCommentary = useRef(new Map());
   const leaderboardOver = useRef(null);
+  const recognitionRef = useRef(null);
+  const summaryStateRef = useRef("idle");
   const matchId = match?.id;
+
+  useEffect(() => {
+    let active = true;
+    loadOfflineScorecard().then((data) => { if (active) setOfflineSnapshot(data); }).catch(() => {}).finally(() => { if (active) setOfflineLoading(false); });
+    const online = () => setIsOnline(true);
+    const offline = () => setIsOnline(false);
+    const install = (event) => { event.preventDefault(); setInstallPrompt(event); };
+    window.addEventListener("online", online);
+    window.addEventListener("offline", offline);
+    window.addEventListener("beforeinstallprompt", install);
+    return () => { active = false; window.removeEventListener("online", online); window.removeEventListener("offline", offline); window.removeEventListener("beforeinstallprompt", install); recognitionRef.current?.stop(); };
+  }, []);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    let active = true;
+    apiRequest("/api/push/config").then((config) => { if (active) setPushConfigured(Boolean(config.enabled && config.publicKey)); }).catch(() => {});
+    if (pushSupported) apiRequest("/api/push/subscriptions", { auth: true }).then(async (data) => {
+      if (!active) return;
+      const registration = await navigator.serviceWorker.getRegistration();
+      if (!registration) return;
+      const local = await registration.pushManager.getSubscription();
+      const records = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+      const current = local && records.find((item) => item.endpoint === local.endpoint);
+      setPushEnabled(Boolean(current)); setPushSubscriptionId(current?.id || null);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [user, pushSupported]);
 
   useEffect(() => {
     const expire = () => { setUser(null); setProfileOpen(false); };
@@ -57,7 +102,7 @@ function App() {
     let alive = true;
     if (!getToken()) return () => { alive = false; };
     getCurrentUser().then((current) => { if (alive) setUser(current); }).catch((error) => {
-      clearToken();
+      if (error.status === 401) clearToken();
       if (alive && error.status !== 401) setMatchError(friendlyError(error));
     }).finally(() => { if (alive) setAuthLoading(false); });
     return () => { alive = false; };
@@ -68,14 +113,29 @@ function App() {
     try {
       const data = await apiRequest("/api/matches");
       const list = Array.isArray(data.matches) ? data.matches : [];
+      const requestedMatch = new URLSearchParams(window.location.search).get("match");
       setMatches(list);
-      setMatch((current) => list.find((item) => item.id === current?.id) || list.find((item) => item.status === "LIVE") || list[0] || null);
+      setMatch((current) => list.find((item) => item.id === requestedMatch) || list.find((item) => item.id === current?.id) || list.find((item) => item.status === "LIVE") || list[0] || null);
     } catch (error) { setMatchError(friendlyError(error)); }
     finally { setMatchLoading(false); }
   }, []);
 
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { if (user) void loadMatches(); }, [user, loadMatches]);
+
+  useEffect(() => {
+    if (!user || !matchId) return undefined;
+    let active = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSummaryState("loading");
+    summaryStateRef.current = "loading";
+    const load = () => apiRequest(`/api/matches/${encodeURIComponent(matchId)}/summaries`).then((data) => {
+      if (active) { const rows = Array.isArray(data.summaries) ? data.summaries : []; const nextState = rows.some((row) => row.status === "PENDING" || row.status === "PROCESSING") ? "loading" : "ready"; setSummaries(rows); setSummaryState(nextState); summaryStateRef.current = nextState; }
+    }).catch((error) => { if (active) { const message = friendlyError(error); setSummaryState(message); summaryStateRef.current = message; } });
+    void load();
+    const timer = window.setInterval(() => { if (summaryStateRef.current === "loading") void load(); }, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [user, matchId, match?.currentInnings]);
 
   useEffect(() => {
     if (!user || !matchId) return undefined;
@@ -114,6 +174,7 @@ function App() {
           if (data.matchId && data.matchId !== matchId) return;
           if (data.type === "ball" && Number.isSafeInteger(Number(data.seq))) {
             const seq = Number(data.seq); lastSeq.current = Math.max(lastSeq.current, seq);
+            if (Number.isInteger(Number(data.inningsNumber))) setMatch((previous) => previous && Number(data.inningsNumber) > previous.currentInnings ? { ...previous, currentInnings: Number(data.inningsNumber) } : previous);
             setBalls((prev) => {
               const index = prev.findIndex((item) => Number(item.seq) === seq);
               if (index >= 0) return prev.map((item, i) => i === index ? { ...item, ...data } : item);
@@ -151,6 +212,12 @@ function App() {
   const deliveries = useMemo(() => historyMatchId === matchId ? [...balls].sort((a, b) => b.seq - a.seq) : [], [balls, historyMatchId, matchId]);
   const displayedBalls = showAllBalls ? deliveries : deliveries.slice(0, 12);
   const nextOver = currentBalls.reduce((max, ball) => Math.max(max, Number(ball.overNumber) || 0), 0) + (currentBalls.length ? 1 : 1);
+
+  useEffect(() => {
+    if (!user || !match || historyMatchId !== matchId) return;
+    const snapshot = { match: { id: match.id, teamA: match.teamA, teamB: match.teamB, status: match.status, currentInnings: match.currentInnings }, stats, deliveries: deliveries.slice(0, 12), savedAt: new Date().toISOString() };
+    void saveOfflineScorecard(snapshot).then(() => setOfflineSnapshot(snapshot)).catch(() => {});
+  }, [user, match, matchId, historyMatchId, stats, deliveries]);
 
   const loadLeaderboard = useCallback(async () => {
     if (!matchId) return;
@@ -205,8 +272,48 @@ function App() {
     catch (error) { setAskError(friendlyError(error)); }
     finally { setAsking(false); }
   };
+  const toggleVoiceInput = () => {
+    if (recognitionRef.current) { recognitionRef.current.stop(); recognitionRef.current = null; setVoiceState("idle"); return; }
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) { setVoiceNote("Voice input is not supported by this browser."); return; }
+    const recognition = new Recognition(); recognition.lang = navigator.language || "en-US"; recognition.interimResults = false; recognition.maxAlternatives = 1;
+    recognition.onstart = () => { setVoiceState("listening"); setVoiceNote("Listening. Review your question before sending it."); };
+    recognition.onresult = (event) => { const transcript = event.results?.[0]?.[0]?.transcript; if (transcript) setQuestion(transcript.slice(0, 500)); };
+    recognition.onerror = () => { setVoiceState("idle"); setVoiceNote("Voice input ended. You can type your question instead."); recognitionRef.current = null; };
+    recognition.onend = () => { setVoiceState("idle"); recognitionRef.current = null; };
+    recognitionRef.current = recognition; setVoiceNote(""); recognition.start();
+  };
+  const togglePushNotifications = async () => {
+    setPushBusy(true); setPushNote("");
+    try {
+      if (!pushSupported) throw new Error("Push notifications are not supported by this browser.");
+      if (!pushConfigured) throw new Error("Wicket alerts are not configured on this server.");
+      const registration = await navigator.serviceWorker.getRegistration() || await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+      const local = await registration.pushManager.getSubscription();
+      if (pushEnabled && local) {
+        let recordId = pushSubscriptionId;
+        if (!recordId) {
+          const saved = await apiRequest("/api/push/subscriptions", { method: "POST", auth: true, body: { ...local.toJSON(), matchId: matchId || null } });
+          recordId = saved.subscription.id;
+        }
+        await apiRequest(`/api/push/subscriptions/${encodeURIComponent(recordId)}`, { method: "DELETE", auth: true });
+        await local.unsubscribe(); setPushEnabled(false); setPushSubscriptionId(null); setPushNote("Wicket alerts disabled on this device."); return;
+      }
+      const permission = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+      if (permission !== "granted") throw new Error("Notification permission was not granted.");
+      const config = await apiRequest("/api/push/config");
+      const decode = (key) => { const base64 = key.replace(/-/g, "+").replace(/_/g, "/"); return Uint8Array.from(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")), (char) => char.charCodeAt(0)); };
+      const subscription = local || await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decode(config.publicKey) });
+      const saved = await apiRequest("/api/push/subscriptions", { method: "POST", auth: true, body: { ...subscription.toJSON(), matchId: matchId || null } });
+      setPushEnabled(true); setPushSubscriptionId(saved.subscription.id); setPushNote("Wicket alerts enabled for this device.");
+    } catch (error) { setPushNote(friendlyError(error)); }
+    finally { setPushBusy(false); }
+  };
 
   if (authLoading) return <div className="auth-wait" role="status"><span className="spinner" /> Restoring your session…</div>;
+  if (!user && offlineLoading) return <div className="auth-wait" role="status"><span className="spinner" /> Checking saved scorecard…</div>;
+  if (!user && offlineSnapshot) return <main className="auth-shell"><section className="auth-card offline-scorecard"><span className="eyebrow">Saved scorecard · offline</span><h1>{offlineSnapshot.match.teamA} vs {offlineSnapshot.match.teamB}</h1><p>Last saved {new Date(offlineSnapshot.savedAt).toLocaleString()}</p><div className="score-result"><strong>{offlineSnapshot.stats.runs}/{offlineSnapshot.stats.wickets}</strong><span>{offlineSnapshot.stats.overs} overs · innings {offlineSnapshot.match.currentInnings}</span></div><ol className="delivery-list">{offlineSnapshot.deliveries.map((ball) => <li key={ball.id || ball.seq}><b>{ball.overNumber}.{ball.deliveryNumber}</b> {ball.batter} · {ballText(ball)}{ball.commentary ? ` — ${ball.commentary}` : ""}</li>)}</ol><p role="status">{isOnline ? "This saved scorecard is available while match data reconnects." : "You are offline. This scorecard may be out of date."}</p><button className="button primary" onClick={() => setOfflineSnapshot(null)}>Sign in</button></section></main>;
   if (!user) return authMode === "signup" ? <Signup onSignup={onAuthenticated} onSwitchToLogin={() => setAuthMode("login")} /> : <Login onLogin={onAuthenticated} onSwitchToSignup={() => setAuthMode("signup")} />;
 
   const connectionText = { live: "LIVE", connecting: "CONNECTING", reconnecting: "RECONNECTING", offline: "OFFLINE" }[connection];
@@ -214,8 +321,8 @@ function App() {
   return <div className="app-shell">
     <header className="topbar"><a className="brand" href="#overview" aria-label="Krikbuzz Live home"><span className="brand-mark"><Activity size={20} /></span><span className="brand-name">KRikBUZZ <b>LIVE</b></span></a>
       <nav className={`main-nav ${menuOpen ? "is-open" : ""}`} aria-label="Main navigation">{nav.map(([id, label]) => <a key={id} href={`#${id}`} onClick={() => setMenuOpen(false)}>{label}</a>)}</nav>
-      <div className="topbar-actions"><span className={`connection ${connection}`}><i />{connectionText}</span><button className="profile-trigger" onClick={() => setProfileOpen((open) => !open)} aria-expanded={profileOpen} aria-label="Open user profile"><span>{user.name?.slice(0, 1)?.toUpperCase() || "F"}</span><span className="profile-name">{user.name}</span></button><button className="icon-button mobile-menu" aria-label={menuOpen ? "Close menu" : "Open menu"} onClick={() => setMenuOpen((open) => !open)}>{menuOpen ? <X size={19} /> : <Menu size={19} />}</button>
-      {profileOpen && <div className="profile-popover"><strong>{user.name}</strong><span>{user.email}</span><em>{user.role || "FAN"}</em><button className="text-button danger-text" onClick={onLogout}><LogOut size={15} /> Sign out</button></div>}</div>
+      <div className="topbar-actions"><span className={`connection ${connection}`}><i />{connectionText}</span>{installPrompt && <button className="text-button" onClick={async () => { await installPrompt.prompt(); setInstallPrompt(null); }}>Install app</button>}<button className="profile-trigger" onClick={() => setProfileOpen((open) => !open)} aria-expanded={profileOpen} aria-label="Open user profile"><span>{user.name?.slice(0, 1)?.toUpperCase() || "F"}</span><span className="profile-name">{user.name}</span></button><button className="icon-button mobile-menu" aria-label={menuOpen ? "Close menu" : "Open menu"} onClick={() => setMenuOpen((open) => !open)}>{menuOpen ? <X size={19} /> : <Menu size={19} />}</button>
+      {profileOpen && <div className="profile-popover"><strong>{user.name}</strong><span>{user.email}</span><em>{user.role || "FAN"}</em>{pushSupported ? <><button className="text-button push-toggle" disabled={pushBusy || !pushConfigured} onClick={togglePushNotifications}><Bell size={15} />{pushBusy ? "Updating alerts…" : pushEnabled ? "Disable wicket alerts" : "Enable wicket alerts"}</button><span className="push-note" role="status">{pushNote || (!pushConfigured ? "Wicket alerts are not configured on this server." : pushEnabled ? "Wicket alerts are on for this device." : "Wicket alerts are off for this device.")}</span></> : <span className="push-note">Push notifications are not supported by this browser.</span>}<button className="text-button danger-text" onClick={onLogout}><LogOut size={15} /> Sign out</button></div>}</div>
     </header>
     <main className="dashboard-layout" id="overview">
       <section className="page-heading"><div><div className="eyebrow">Your cricket universe</div><h1>Match centre</h1><p>Follow every delivery, insight and fan moment.</p></div><div className="match-picker-wrap">{matches.length > 1 && <label className="sr-only" htmlFor="match-select">Choose match</label>}<select id="match-select" value={match?.id || ""} onChange={(e) => setMatch(matches.find((m) => m.id === e.target.value) || null)} disabled={!matches.length}>{matches.length ? matches.map((item) => <option key={item.id} value={item.id}>{item.teamA} vs {item.teamB} · {item.status}</option>) : <option value="">No match available</option>}</select></div></section>
@@ -232,12 +339,13 @@ function App() {
           <section className="panel player-panel"><PanelHeader title="Innings leaders" subtitle="Calculated from recorded deliveries" />{stats.batters.length ? <div className="mini-list"><h3>Top batters</h3>{stats.batters.slice(0, 4).map((batter, index) => <div className="batter-row" key={batter.name}><span className="rank-chip">{index + 1}</span><div className="batter-info"><strong>{batter.name}</strong><span>Current innings</span></div><b>{batter.runs}<small> runs</small></b></div>)}</div> : <Empty title="Batting stats unavailable" text="Player totals will appear after deliveries are recorded." />}{stats.bowlers.length > 0 && <div className="mini-list bowlers"><h3>Top bowlers</h3>{stats.bowlers.slice(0, 3).map((bowler) => <div className="batter-row" key={bowler.name}><span className="rank-chip bowler-chip"><Activity size={14} /></span><div className="batter-info"><strong>{bowler.name}</strong><span>{bowler.runs} runs conceded</span></div><b>{bowler.wickets}<small> wkts</small></b></div>)}</div>}</section>
         </div>
         <div className="feature-grid">
+          <section className="panel innings-summary"><PanelHeader title="Innings recap" subtitle="Saved summary from recorded deliveries" action={<Sparkles size={17} className="panel-icon" />} />{summaryState === "loading" ? <div className="inline-loading"><span className="spinner" /> Loading recap…</div> : summaries.length ? summaries.slice(0, 1).map((item) => <article key={item.inningsNumber}><div className="summary-innings">Innings {item.inningsNumber} · {item.status === "GENERATED" ? "AI summary" : item.status === "FAILED" ? "Verified fallback" : item.status.toLowerCase()}</div><p>{item.summary}</p>{Array.isArray(item.highlights) && <ul>{item.highlights.slice(0, 3).map((highlight, index) => <li key={`${item.inningsNumber}-${index}`}>{highlight}</li>)}</ul>}</article>) : <Empty title="No completed innings yet" text="A recap will appear after an innings ends." />}</section>
           <section className="panel" id="predictions"><PanelHeader title="Over prediction" subtitle={`Pick the runs in innings ${match.currentInnings}, over ${nextOver}`} action={<Trophy size={17} className="panel-icon" />} /><p className="panel-copy">Choose a runs range before the over starts. Exact picks earn 10 points; adjacent picks earn 3.</p><form onSubmit={submitPrediction}><div className="bucket-row" role="group" aria-label="Predicted runs">{buckets.map((bucket) => <button key={bucket} type="button" className={`bucket ${predictionBucket === bucket ? "selected" : ""}`} aria-pressed={predictionBucket === bucket} onClick={() => { setPredictionBucket(bucket); setPredictionState({ loading: false, message: "", error: false }); }}>{bucket}<small>runs</small></button>)}</div><button className="button primary full" disabled={!predictionBucket || predictionState.loading || match.status !== "LIVE"}>{predictionState.loading ? <><span className="spinner tiny" /> Saving…</> : "Submit prediction"}</button></form>{match.status !== "LIVE" && <p className="inline-note">Predictions are available while the match is live.</p>}{predictionState.message && <p className={predictionState.error ? "form-error" : "form-success"} role="status">{predictionState.message}</p>}</section>
           <section className="panel" id="leaderboard"><PanelHeader title="Leaderboard" subtitle="Match prediction rankings" action={<button className="icon-button small" aria-label="Refresh leaderboard" onClick={loadLeaderboard}><RefreshCw size={15} /></button>} />{leaderboardState === "loading" || leaderboardState === "idle" ? <div className="inline-loading"><span className="spinner" /> Loading leaderboard…</div> : typeof leaderboardState === "string" && leaderboardState !== "ready" ? <div className="inline-error" role="alert">{leaderboardState}<button className="text-button" onClick={loadLeaderboard}>Retry</button></div> : leaderboard.length ? <div className="leaderboard-wrap"><table><thead><tr><th>Rank</th><th>Fan</th><th>Points</th><th className="optional-col">Correct</th></tr></thead><tbody>{leaderboard.slice(0, 10).map((row) => <tr key={row.userId} className={row.userId === user.id ? "current-user" : ""}><td><span className={`rank-num ${row.rank <= 3 ? "medal" : ""}`}>{row.rank}</span></td><td><strong>{row.name}</strong>{row.userId === user.id && <small className="you-tag">YOU</small>}</td><td className="points-cell">{row.totalPoints}</td><td className="optional-col">{row.correctPredictions}/{row.totalPredictions}</td></tr>)}</tbody></table></div> : <Empty title="No rankings yet" text="Fan rankings will appear after predictions are scored." />}</section>
         </div>
         <div className="feature-grid lower-grid">
           <section className="panel chat-panel" id="fan-zone"><PanelHeader title="Fan zone" subtitle="Match chat, moderated for everyone" action={<MessageCircle size={17} className="panel-icon" />} /><div className="chat-stream" aria-label="Fan chat messages" aria-live="polite">{chatState === "loading" ? <div className="inline-loading"><span className="spinner" /> Loading chat…</div> : chatState !== "ready" ? <div className="inline-error" role="alert">{chatState}<button className="text-button" onClick={() => { if (match) { setChatState("loading"); apiRequest(`/api/matches/${encodeURIComponent(match.id)}/chat?limit=50`, { auth: true }).then((data) => { setChat(data.messages || []); setChatState("ready"); }).catch((error) => setChatState(friendlyError(error))); } }}>Retry</button></div> : !chat.length ? <Empty title="Be the first to chat" text="Share a thought about the match with other fans." /> : chat.map((message) => <div className={`chat-message ${message.userId === user.id ? "own" : ""}`} key={message.id}><span className="chat-avatar">{message.userName?.slice(0, 1)?.toUpperCase() || "F"}</span><div><div className="chat-meta"><strong>{message.userName}</strong><time>{timeLabel(message.createdAt)}</time></div><p>{message.text}</p></div></div>)}<div ref={chatEndRef} /></div><form className="chat-form" onSubmit={sendChat}><label className="sr-only" htmlFor="chat-input">Write a fan chat message</label><input id="chat-input" value={chatText} onChange={(event) => { setChatText(event.target.value.slice(0, 500)); setChatError(""); }} maxLength={500} placeholder="Say something about the match…" /><span className="char-count">{chatText.length}/500</span><button className="button primary send-button" disabled={!chatText.trim() || chatSending} aria-label="Send chat message">{chatSending ? <span className="spinner tiny" /> : <Send size={16} />}</button></form>{chatError && <p className="form-error" role="alert">{chatError}</p>}<div className="moderation-note"><ShieldCheck size={14} /> Messages are reviewed before they appear.</div></section>
-          <section className="panel ask-panel" id="ask-match"><PanelHeader title="Ask the match" subtitle="Get answers grounded in match data" action={<Sparkles size={17} className="panel-icon" />} /><div className="ask-stream">{!conversation.length && <div className="ask-welcome"><span className="ask-spark"><Sparkles size={18} /></span><strong>Curious about the game?</strong><p>Ask a question and get an answer from the match data.</p><div className="suggestions">{suggestions.map((item) => <button key={item} type="button" onClick={() => setQuestion(item)}>{item}</button>)}</div></div>}{conversation.map((item, index) => <div className={`ask-message ${item.role}`} key={`${item.role}-${index}`}><span>{item.role === "assistant" ? <Sparkles size={14} /> : user.name?.slice(0, 1)?.toUpperCase()}</span><p>{item.text}</p></div>)}{asking && <div className="ask-message assistant"><span><Sparkles size={14} /></span><p className="pending"><span className="spinner tiny" /> Looking at the match…</p></div>}{askError && <p className="form-error" role="alert">{askError}</p>}<div ref={askEndRef} /></div><form className="ask-form" onSubmit={askMatch}><label className="sr-only" htmlFor="ask-input">Ask a question about this match</label><input id="ask-input" value={question} onChange={(event) => setQuestion(event.target.value.slice(0, 500))} maxLength={500} minLength={3} placeholder="Ask about the match…" /><button className="button primary send-button" disabled={question.trim().length < 3 || asking} aria-label="Ask the match">{asking ? <span className="spinner tiny" /> : <Send size={16} />}</button></form>{conversation.length > 0 && <button className="text-button clear-chat" onClick={() => { setConversation([]); setAskError(""); }}>Clear conversation</button>}</section>
+          <section className="panel ask-panel" id="ask-match"><PanelHeader title="Ask the match" subtitle="Get answers grounded in match data" action={<Sparkles size={17} className="panel-icon" />} /><div className="ask-stream">{!conversation.length && <div className="ask-welcome"><span className="ask-spark"><Sparkles size={18} /></span><strong>Curious about the game?</strong><p>Ask a question and get an answer from the match data.</p><div className="suggestions">{suggestions.map((item) => <button key={item} type="button" onClick={() => setQuestion(item)}>{item}</button>)}</div></div>}{conversation.map((item, index) => <div className={`ask-message ${item.role}`} key={`${item.role}-${index}`}><span>{item.role === "assistant" ? <Sparkles size={14} /> : user.name?.slice(0, 1)?.toUpperCase()}</span><p>{item.text}</p></div>)}{asking && <div className="ask-message assistant"><span><Sparkles size={14} /></span><p className="pending"><span className="spinner tiny" /> Looking at the match…</p></div>}{askError && <p className="form-error" role="alert">{askError}</p>}<div ref={askEndRef} /></div><form className="ask-form" onSubmit={askMatch}><label className="sr-only" htmlFor="ask-input">Ask a question about this match</label><input id="ask-input" value={question} onChange={(event) => setQuestion(event.target.value.slice(0, 500))} maxLength={500} minLength={3} placeholder="Ask about the match…" /><button className={`icon-button voice-button ${voiceState === "listening" ? "is-listening" : ""}`} type="button" onClick={toggleVoiceInput} aria-label={voiceState === "listening" ? "Stop voice input" : "Speak your question"}><Mic size={16} /></button><button className="button primary send-button" disabled={question.trim().length < 3 || asking} aria-label="Ask the match">{asking ? <span className="spinner tiny" /> : <Send size={16} />}</button></form>{voiceNote && <p className="voice-note" role="status">{voiceNote}</p>}{conversation.length > 0 && <button className="text-button clear-chat" onClick={() => { setConversation([]); setAskError(""); }}>Clear conversation</button>}</section>
         </div>
         <footer className="dashboard-footer">KRIKBUZZ LIVE <span>·</span> Every ball tells a story.</footer>
       </>}

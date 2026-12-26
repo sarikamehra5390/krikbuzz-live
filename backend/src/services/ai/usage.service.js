@@ -3,7 +3,8 @@ import { prisma } from "../../config/prisma.js";
 const fields = {
     commentary: "commentaryRequests",
     ask: "askRequests",
-    moderation: "moderationRequests"
+    moderation: "moderationRequests",
+    summary: "summaryRequests"
 };
 
 const utcDay = () => {

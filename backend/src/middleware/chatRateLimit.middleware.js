@@ -1,4 +1,5 @@
 import { rateLimit } from "express-rate-limit"
+import { distributedRateLimitStore } from "../services/redis/redis-runtime.js"
 
 export const chatRateLimiter = rateLimit({
 
@@ -7,6 +8,8 @@ export const chatRateLimiter = rateLimit({
 
     // maximum 5 message per user 
     limit: 5,
+    store: distributedRateLimitStore,
+    passOnStoreError: Boolean(distributedRateLimitStore),
 
     // Identify users using their authentiction user id
     keyGenerator: (req) => req.user.id,

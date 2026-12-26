@@ -15,7 +15,9 @@ flowchart LR
   API --> Groq
 ```
 
-The demo simulator persists each ball, broadcasts it immediately, then queues independent commentary work and over scoring. Match and ball sequence uniqueness is enforced by PostgreSQL. The simulator uses a per-process per-match promise lock. Cross-instance simulator leader election is not implemented; the unique database constraint remains the final duplicate-row guard.
+The demo simulator commits each ball to PostgreSQL before publishing it to local sockets and optional Redis Pub/Sub. Each instance fans Redis events out only to its local WebSocket clients; publisher-origin envelopes are ignored by their originating instance to avoid duplicate local delivery. Redis is transport only. If it is unavailable, ball persistence and local fanout continue, and reconnect replay reads the Postgres sequence. Chat rate limiting shares Redis counters when Redis is configured.
+
+The demo simulator combines a PostgreSQL lease with a transaction advisory lock, so a lease holder is elected across instances and ball allocation is serialized in the database. It advances after 20 legal overs or 10 wickets, alternates the two demo batting sides by innings and keeps one increasing match sequence across repeated demo cycles. Completed innings summaries store three facts calculated from persisted balls; provider errors use a deterministic summary.
 
 ## Reconnect and replay
 
@@ -57,11 +59,11 @@ Question 4: The route composes `authenticateUser`, which verifies the bearer JWT
 
 JWT logout is stateless. The client removes its token, but server-side revocation is not supported until expiry.
 
-## Redis and 100,000-fan scale
+## Redis and scale
 
-Redis Pub/Sub is not integrated in the current workspace. PostgreSQL is the source of truth and each Node process currently broadcasts only to its local sockets. There is no evidence of a 100,000-connection test.
+Set the same `REDIS_URL` on every backend instance to enable Redis Pub/Sub and shared chat rate limits. Leave it unset for standalone in-memory fanout and rate limits. The service reconnects via node-redis; Redis errors do not stop Postgres commits or the current process's local ball broadcast. Because Pub/Sub is transient, client reconnect and persisted sequence replay repair missed ball events. Live chat/commentary sent while Redis is down is not durably queued. There is no evidence of a 100,000-connection test.
 
-At 100,000 fans, the first limits are likely per-process socket memory/file descriptors and fan-out CPU, followed by slow-client buffers and network egress. A single event loop doing JSON serialization and writes to every socket can become CPU-bound. Database replay queries and AI provider quotas are separate bottlenecks. In-memory rate limits also diverge across processes.
+At 100,000 fans, the first limits are likely per-process socket memory/file descriptors and fan-out CPU, followed by slow-client buffers and network egress. A single event loop doing JSON serialization and writes to every socket can become CPU-bound. Database replay queries and AI provider quotas are separate bottlenecks. Rate limits remain process-local only in standalone mode.
 
 Proposed production shape:
 
@@ -81,4 +83,8 @@ Use a durable DB-backed sequence for replay, Redis for cross-instance fan-out (n
 
 Question 7: Socket memory and single-process fan-out are expected first constraints. The 50-client script is the only planned measured target; no 100k claim is made.
 
-Question 8: Run `backend/scripts/ws-load-test.js` only against disposable staging with an ADMIN token. It opens 50 sockets, waits for each replay-ready event, triggers one admin simulation, measures persisted-ball timestamp to client receive time, and reports missing/duplicate sequences plus average/max latency. It then generates balls during a disconnect and checks ordered replay. The script fails over one second but has not been run in this workspace.
+Question 8: Run `backend/scripts/ws-load-test.js` only against disposable staging with an ADMIN token. It opens 50 sockets, waits for replay-ready, triggers an ADMIN simulation, checks each client against persisted sequences, reports duplicate/missing/out-of-order deliveries and average/max trigger-to-delivery latency, and fails if maximum latency exceeds 1,000 ms. It then generates balls while one socket is disconnected and checks exact ordered replay. The script has not been run in this workspace.
+
+## Push delivery
+
+Users explicitly enable browser notifications after service-worker registration and permission approval. VAPID private material stays in backend environment variables. A successful persisted wicket queues a notification attempt; `PushDelivery` has a unique `(ballId, subscriptionId)` key for idempotency. Provider failures do not block WebSocket delivery, and 404/410 subscriptions are deleted. Push requires the additive subscription migration and valid VAPID keys.

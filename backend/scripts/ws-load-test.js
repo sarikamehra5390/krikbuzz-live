@@ -26,6 +26,16 @@ const waitFor = (promise, label) => Promise.race([
     new Promise((_, reject) => setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), timeoutMs))
 ]);
 
+const generateBall = async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try { return await api(`/api/matches/${encodeURIComponent(matchId)}/simulate`, { method: "POST" }); }
+        catch (error) {
+            if (!error.message.includes("returned 409") || attempt === 2) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+    }
+};
+
 const matchData = await api(`/api/matches/${encodeURIComponent(matchId)}/balls?since=0`);
 const lastSeq = matchData.balls.reduce((max, ball) => Math.max(max, ball.seq), 0);
 const wsBase = baseUrl.replace(/^http/, "ws");
@@ -46,26 +56,37 @@ try {
     }
     await waitFor(Promise.all(ready), "50 replay-ready acknowledgements");
 
-    const response = await api(`/api/matches/${encodeURIComponent(matchId)}/simulate`, { method: "POST" });
+    const generationStartedAt = Date.now();
+    const response = await generateBall();
     const targetSeq = response.ball.seq;
-    const persistedAt = Date.parse(response.ball.createdAt);
     await waitFor(Promise.all(clients.map((client, index) => new Promise((resolve, reject) => {
         const check = () => client.events.some((event) => event.seq === targetSeq) ? resolve() : setTimeout(check, 5);
         if (client.ws.readyState !== WebSocket.OPEN) reject(new Error(`Client ${index} disconnected`)); else check();
     }))), "ball at all 50 clients");
 
-    const latencies = clients.map((client) => client.events.find((event) => event.seq === targetSeq).receivedAt - persistedAt);
+    const expectedRows = (await api(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${lastSeq}`)).balls.filter((ball) => ball.seq <= targetSeq);
+    const expectedSequences = expectedRows.map((ball) => ball.seq);
+    const latencies = clients.map((client) => client.events.find((event) => event.seq === targetSeq).receivedAt - generationStartedAt);
     const deliveredSequences = clients.map((client) => client.events.filter((event) => event.seq === targetSeq).length);
+    const perClientSequences = clients.map((client) => client.events.map((event) => event.seq).filter((seq) => seq <= targetSeq));
+    const missingSequenceCount = perClientSequences.reduce((count, actual) => count + expectedSequences.filter((seq, index) => actual[index] !== seq).length, 0);
+    const duplicateSequenceCount = clients.reduce((count, client) => count + client.events.filter((event, index, events) => events.findIndex((other) => other.seq === event.seq) !== index).length, 0);
+    const outOfOrderClients = perClientSequences.filter((seqs) => seqs.some((seq, index) => index > 0 && seq <= seqs[index - 1])).length;
     const report = {
         clients: fanCount,
         sequence: targetSeq,
-        missing: deliveredSequences.filter((count) => count === 0).length,
+        totalBalls: expectedSequences.length,
+        totalMessages: clients.reduce((sum, client) => sum + client.events.length, 0),
+        missing: missingSequenceCount,
         duplicateClients: deliveredSequences.filter((count) => count > 1).length,
+        duplicateEvents: duplicateSequenceCount,
+        outOfOrderClients,
+        slowClientFailures: clients.filter((client) => client.ws.readyState !== WebSocket.OPEN).length,
         averageLatencyMs: Number((latencies.reduce((sum, value) => sum + value, 0) / latencies.length).toFixed(2)),
         maxLatencyMs: Math.max(...latencies)
     };
     console.log(JSON.stringify(report, null, 2));
-    if (report.missing || report.duplicateClients || report.maxLatencyMs > 1000) process.exitCode = 1;
+    if (report.missing || report.duplicateClients || report.duplicateEvents || report.outOfOrderClients || report.slowClientFailures || report.maxLatencyMs > 1000) process.exitCode = 1;
 
     // Reconnect one fan from its last acknowledged sequence after three new balls.
     const reconnectClient = clients[0];
@@ -73,8 +94,9 @@ try {
     reconnectClient.ws.close();
     await new Promise((resolve) => reconnectClient.ws.once("close", resolve));
     const missed = [];
-    for (let i = 0; i < 3; i++) missed.push((await api(`/api/matches/${encodeURIComponent(matchId)}/simulate`, { method: "POST" })).ball.seq);
-    const expected = (await api(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${reconnectSince}`)).balls.map((ball) => ball.seq);
+    for (let i = 0; i < 3; i++) missed.push((await generateBall()).ball.seq);
+    const reconnectThrough = Math.max(...missed);
+    const expected = (await api(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${reconnectSince}`)).balls.map((ball) => ball.seq).filter((seq) => seq <= reconnectThrough);
     const replaySocket = new WebSocket(`${wsBase}/ws?matchId=${encodeURIComponent(matchId)}&since=${reconnectSince}`);
     const replayed = [];
     await waitFor(new Promise((resolve, reject) => {
@@ -86,12 +108,13 @@ try {
         replaySocket.on("error", reject);
     }), "reconnect replay");
     replaySocket.close();
-    const actual = replayed.filter((seq) => seq > reconnectSince);
+    const actual = replayed.filter((seq) => seq > reconnectSince && seq <= reconnectThrough);
     const ordered = actual.every((seq, index) => index === 0 || seq > actual[index - 1]);
-    const covered = expected.every((seq, index) => actual[index] === seq);
-    const reconnectReport = { reconnectSince, generated: missed, expected, actual, ordered, covered };
+    const covered = expected.every((seq, index) => actual[index] === seq) && actual.length === expected.length;
+    const duplicateCount = actual.length - new Set(actual).size;
+    const reconnectReport = { reconnectSince, generated: missed, expected, actual, ordered, covered, duplicateCount };
     console.log(JSON.stringify(reconnectReport, null, 2));
-    if (!reconnectReport.ordered || !reconnectReport.covered) process.exitCode = 1;
+    if (!reconnectReport.ordered || !reconnectReport.covered || reconnectReport.duplicateCount) process.exitCode = 1;
 } finally {
     for (const client of clients) if (client.ws.readyState < WebSocket.CLOSING) client.ws.close();
 }

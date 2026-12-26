@@ -7,9 +7,11 @@ import helmet from "helmet";
 import { createServer } from "node:http";
 
 import { prisma } from "./config/prisma.js";
+import { closeRedisClient } from "./services/redis/redis-runtime.js";
 
 import authRoutes from "./routes/auth.routes.js";
 import matchRoutes from "./routes/match.routes.js";
+import pushRoutes from "./routes/push.routes.js";
 
 import { startDemoSimulator, stopDemoSimulator } from "./services/simulator/simulator.service.js";
 
@@ -57,6 +59,7 @@ app.get("/api/db-check", async (req, res, next) => {
 
 // Match routes
 app.use("/api/matches", matchRoutes);
+app.use("/api/push", pushRoutes);
 
 // 404 handler
 app.use((req, res) => {
@@ -91,6 +94,7 @@ const shutdown = async (signal) => {
     await closeWebSocketServer();
     await new Promise((resolve) => server.close(resolve));
     await prisma.$disconnect();
+    await closeRedisClient();
 };
 
 process.once("SIGINT", () => { void shutdown("SIGINT"); });

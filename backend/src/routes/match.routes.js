@@ -4,7 +4,8 @@ import express from "express";
 import {
     getAllMatches,
     getMatchBalls,
-    simulateMatchDelivery
+    simulateMatchDelivery,
+    getInningsSummaries
 } from "../controllers/match.controller.js";
 
 import {
@@ -47,6 +48,7 @@ router.get("/", getAllMatches);
 
 // Get ball-by-ball data
 router.get("/:id/balls", getMatchBalls);
+router.get("/:id/summaries", getInningsSummaries);
 
 // Submit prediction
 router.post(
