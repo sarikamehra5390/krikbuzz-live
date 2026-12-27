@@ -1,5 +1,7 @@
 # Krikbuzz Live
 
+> **Match authenticity:** the always-live India vs Australia demo is simulated. Its random generated score is not a real-world fixture. Real-world live scores from an external cricket provider are not currently supported.
+
 Krikbuzz Live is a real-time cricket match centre built with React, Vite, Express, PostgreSQL, Prisma, WebSockets, Redis Pub/Sub and Groq. Fans can follow a live score, predict overs, chat with moderation, and ask questions against stored match facts.
 
 ## Live deployment

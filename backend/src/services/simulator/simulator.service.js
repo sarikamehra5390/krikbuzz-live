@@ -1,4 +1,5 @@
 import { prisma } from "../../config/prisma.js";
+import { withMatchDeliveryWriteLock } from "../match-write-lock.js";
 
 import {
     broadcastBall,
@@ -436,21 +437,7 @@ const processOverScoring = async (ball) => {
 
 const simulateBallUnlocked = async (matchId = "demo") => {
 
-    const result = await prisma.$transaction(
-        async (tx) => {
-
-            // PostgreSQL advisory transaction lock.
-            // Return an integer to Prisma rather than PostgreSQL void.
-            await tx.$queryRaw`
-                WITH advisory_lock AS MATERIALIZED (
-                    SELECT pg_advisory_xact_lock(
-                        hashtext(${`${matchId}:simulator`})
-                    )
-                )
-                SELECT 1 AS acquired
-                FROM advisory_lock
-            `;
-
+    const result = await withMatchDeliveryWriteLock(matchId, async (tx) => {
 
             // Fetch match.
             const match = await tx.match.findUnique({
@@ -661,12 +648,7 @@ const simulateBallUnlocked = async (matchId = "demo") => {
                 endedInnings
             };
 
-        },
-        {
-            maxWait: 10000,
-            timeout: 15000
-        }
-    );
+    });
 
 
     const {

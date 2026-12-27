@@ -31,7 +31,7 @@ export const submitPrediction = async (req, res, next) => {
         const result = await prisma.$transaction(async (tx) => {
             await tx.$queryRaw`
                 WITH advisory_lock AS MATERIALIZED (
-                    SELECT pg_advisory_xact_lock(hashtext(${`${matchId}:simulator`}))
+                    SELECT pg_advisory_xact_lock(hashtext(${`match-delivery-write:${matchId}`}))
                 )
                 SELECT 1 AS acquired FROM advisory_lock
             `;

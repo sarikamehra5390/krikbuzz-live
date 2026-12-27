@@ -68,3 +68,12 @@ npx prisma migrate status
 ```
 
 Expected: the already-applied AI usage migration remains recorded, and the innings lifecycle, summary-budget and push-subscription migrations are reported applied. Do not run `prisma db push`, `migrate reset`, or these commands unless the configured database was confirmed as staging.
+# Match authenticity and future provider boundary
+
+The current `demo` match is a simulation. Startup creates or updates the match with preconfigured India and Australia labels, the simulator generates random delivery outcomes every three seconds, and generated deliveries are persisted in PostgreSQL before WebSocket broadcast. Its scores do not describe a real-world fixture. No external cricket data provider is connected, so real-world live scores are not currently supported.
+
+The frontend calls this match **DEMO SIMULATION** in the onboarding preview and scoreboard. Network connection state describes the WebSocket only; it does not mean the cricket data is real. Any non-demo `LIVE` row is shown as data-source unverified because the current schema has no provider/source marker.
+
+`backend/src/services/providers/cricket-provider.js` defines the provider boundary without connecting a vendor or writing provider data. It covers provider adapter methods, provider-to-local match mapping, team/player mapping, canonical delivery normalization, stable provider event dedupe keys, provider timestamps, and retry with optional cancellation. Provider event IDs and timestamps are not persisted today; a real integration must add durable mapping/idempotency storage through a reviewed additive migration before ingesting provider deliveries.
+
+Delivery writers must use `withMatchDeliveryWriteLock(matchId, operation)` in `backend/src/services/match-write-lock.js`. The simulator uses this PostgreSQL transaction advisory lock. A future provider writer must use the same lock and durable dedupe record in the same transaction; it must never write directly around this boundary. This serializes source writes per match and prevents concurrent simulator/provider delivery inserts. Provider failure recovery should retry transient network failures with bounded backoff and resume from the last durable provider event key.

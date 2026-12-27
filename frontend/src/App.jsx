@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, ArrowDown, ArrowUpRight, Bell, CircleHelp, LogOut, Menu, MessageCircle, Mic, RefreshCw, Send, ShieldCheck, Sparkles, Trophy, X } from "lucide-react";
+import { Activity, ArrowDown, ArrowUpRight, Bell, Check, ChevronLeft, ChevronRight, CircleHelp, LogOut, Menu, MessageCircle, Mic, RefreshCw, Send, ShieldCheck, Sparkles, Trophy, Volume2, VolumeX, X } from "lucide-react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { clearToken, getCurrentUser, getToken, logout } from "./services/auth";
 import { apiRequest, apiUrl, friendlyError } from "./services/api";
 import { loadOfflineScorecard, saveOfflineScorecard } from "./services/offlineScorecard";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
+import Welcome from "./pages/Welcome";
+import { getSpeechRecognition, getVoiceErrorMessage, isVoiceSecureContext } from "./services/voice";
 import "./App.css";
 
 const buckets = ["0-5", "6-10", "11+"];
@@ -13,9 +16,10 @@ const ballText = (ball) => ball.isWicket ? "W" : ball.extraType === "WIDE" ? `${
 const timeLabel = (date) => date ? new Date(date).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
 
 function App() {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(Boolean(getToken()));
-  const [authMode, setAuthMode] = useState("login");
   const [matches, setMatches] = useState([]);
   const [match, setMatch] = useState(null);
   const [summaries, setSummaries] = useState([]);
@@ -40,6 +44,10 @@ function App() {
   const [askError, setAskError] = useState("");
   const [voiceState, setVoiceState] = useState("idle");
   const [voiceNote, setVoiceNote] = useState("");
+  const [voiceInterim, setVoiceInterim] = useState("");
+  const [voiceLanguage, setVoiceLanguage] = useState("en-IN");
+  const [speakingMessage, setSpeakingMessage] = useState(null);
+  const [guideStep, setGuideStep] = useState(null);
   const [offlineSnapshot, setOfflineSnapshot] = useState(null);
   const [offlineLoading, setOfflineLoading] = useState(true);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -61,6 +69,11 @@ function App() {
   const earlyCommentary = useRef(new Map());
   const leaderboardOver = useRef(null);
   const recognitionRef = useRef(null);
+  const guideRef = useRef(null);
+  const voiceCanceledRef = useRef(false);
+  const voiceDraftRef = useRef("");
+  const voiceTranscriptRef = useRef("");
+  const speechRef = useRef(null);
   const summaryStateRef = useRef("idle");
   const matchId = match?.id;
 
@@ -73,8 +86,10 @@ function App() {
     window.addEventListener("online", online);
     window.addEventListener("offline", offline);
     window.addEventListener("beforeinstallprompt", install);
-    return () => { active = false; window.removeEventListener("online", online); window.removeEventListener("offline", offline); window.removeEventListener("beforeinstallprompt", install); recognitionRef.current?.stop(); };
+    return () => { active = false; window.removeEventListener("online", online); window.removeEventListener("offline", offline); window.removeEventListener("beforeinstallprompt", install); const recognition = recognitionRef.current; if (recognition) { recognition.onstart = null; recognition.onresult = null; recognition.onerror = null; recognition.onend = null; try { recognition.abort(); } catch { /* Recognition may already be stopped. */ } recognitionRef.current = null; } if (speechRef.current && "speechSynthesis" in window) window.speechSynthesis.cancel(); };
   }, []);
+
+  useEffect(() => { if (guideStep !== null) guideRef.current?.focus(); }, [guideStep]);
 
   useEffect(() => {
     if (!user) return undefined;
@@ -250,8 +265,14 @@ function App() {
   useEffect(() => { chatEndRef.current?.scrollIntoView({ block: "end", behavior: "smooth" }); }, [chat]);
   useEffect(() => { askEndRef.current?.scrollIntoView({ block: "end", behavior: "smooth" }); }, [conversation, asking]);
 
-  const onAuthenticated = (nextUser) => { setUser(nextUser); };
-  const onLogout = async () => { try { await logout(); } catch { clearToken(); } setUser(null); setMatch(null); setProfileOpen(false); };
+  const onAuthenticated = (nextUser) => {
+    setUser(nextUser);
+    navigate("/", { replace: true });
+    let completed = false;
+    try { completed = window.localStorage.getItem(`krikbuzz:onboarding:${nextUser.id}`) === "complete"; } catch { /* Storage may be blocked. */ }
+    setGuideStep(completed ? null : 0);
+  };
+  const onLogout = async () => { try { await logout(); } catch { clearToken(); } setUser(null); setMatch(null); setProfileOpen(false); setGuideStep(null); navigate("/welcome", { replace: true }); };
   const submitPrediction = async (event) => {
     event.preventDefault(); if (!match || !predictionBucket) return;
     setPredictionState({ loading: true, message: "", error: false });
@@ -267,21 +288,107 @@ function App() {
   };
   const askMatch = async (event) => {
     event.preventDefault(); const text = question.trim(); if (text.length < 3 || !match || asking) return;
-    setConversation((prev) => [...prev, { role: "user", text }]); setQuestion(""); setAsking(true); setAskError("");
-    try { const data = await apiRequest(`/api/matches/${encodeURIComponent(match.id)}/ask`, { method: "POST", auth: true, body: { question: text } }); setConversation((prev) => [...prev, { role: "assistant", text: data.answer }]); }
+    setAsking(true); setAskError("");
+    try { const data = await apiRequest(`/api/matches/${encodeURIComponent(match.id)}/ask`, { method: "POST", auth: true, body: { question: text } }); setConversation((prev) => [...prev, { role: "user", text }, { role: "assistant", text: data.answer }]); setQuestion((current) => current === text ? "" : current); }
     catch (error) { setAskError(friendlyError(error)); }
     finally { setAsking(false); }
   };
-  const toggleVoiceInput = () => {
-    if (recognitionRef.current) { recognitionRef.current.stop(); recognitionRef.current = null; setVoiceState("idle"); return; }
-    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Recognition) { setVoiceNote("Voice input is not supported by this browser."); return; }
-    const recognition = new Recognition(); recognition.lang = navigator.language || "en-US"; recognition.interimResults = false; recognition.maxAlternatives = 1;
-    recognition.onstart = () => { setVoiceState("listening"); setVoiceNote("Listening. Review your question before sending it."); };
-    recognition.onresult = (event) => { const transcript = event.results?.[0]?.[0]?.transcript; if (transcript) setQuestion(transcript.slice(0, 500)); };
-    recognition.onerror = () => { setVoiceState("idle"); setVoiceNote("Voice input ended. You can type your question instead."); recognitionRef.current = null; };
-    recognition.onend = () => { setVoiceState("idle"); recognitionRef.current = null; };
-    recognitionRef.current = recognition; setVoiceNote(""); recognition.start();
+  const startVoiceInput = () => {
+    if (recognitionRef.current || asking) return;
+    const Recognition = getSpeechRecognition(window);
+    if (!Recognition) { setVoiceState("error"); setVoiceNote("Voice input is unavailable in this browser. You can still type your question."); return; }
+    if (!isVoiceSecureContext(window)) { setVoiceState("error"); setVoiceNote("Voice input needs HTTPS, or localhost during development. You can still type your question."); return; }
+    try {
+      const recognition = new Recognition();
+      recognition.lang = voiceLanguage;
+      recognition.continuous = false;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+      voiceCanceledRef.current = false;
+      voiceDraftRef.current = question.trim();
+      voiceTranscriptRef.current = "";
+      setVoiceInterim("");
+      setVoiceState("requesting_permission");
+      setVoiceNote("Allow microphone access if your browser asks.");
+      recognition.onstart = () => { setVoiceState("listening"); setVoiceNote("Listening. Your transcript stays editable; submit it when ready."); };
+      recognition.onresult = (event) => {
+        let finalText = "";
+        let interimText = "";
+        for (let index = 0; index < event.results.length; index += 1) {
+          const result = event.results[index];
+          const text = result?.[0]?.transcript || "";
+          if (result.isFinal) finalText += `${text} `;
+          else interimText += `${text} `;
+        }
+        const transcript = `${voiceDraftRef.current}${voiceDraftRef.current && finalText ? " " : ""}${finalText}${interimText}`.trim().slice(0, 500);
+        voiceTranscriptRef.current = transcript;
+        setQuestion(transcript);
+        setVoiceInterim(interimText.trim());
+      };
+      recognition.onerror = (event) => {
+        setVoiceState(event.error === "aborted" ? "idle" : "error");
+        setVoiceNote(event.error === "aborted" && voiceCanceledRef.current ? "Recording cancelled." : getVoiceErrorMessage(event.error));
+        setVoiceInterim("");
+        if (recognitionRef.current === recognition) recognitionRef.current = null;
+      };
+      recognition.onend = () => {
+        if (recognitionRef.current === recognition) recognitionRef.current = null;
+        setVoiceState((current) => current === "requesting_permission" || current === "listening" ? "idle" : current);
+        setVoiceInterim("");
+        if (!voiceCanceledRef.current && voiceTranscriptRef.current.trim()) setVoiceNote("Transcript ready. Edit it if needed, then submit your question.");
+      };
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch (error) {
+      recognitionRef.current = null;
+      setVoiceState("error");
+      setVoiceNote(error?.name === "NotAllowedError" ? getVoiceErrorMessage("not-allowed") : getVoiceErrorMessage("audio-capture"));
+    }
+  };
+  const stopVoiceInput = () => {
+    if (!recognitionRef.current) return;
+    setVoiceState("processing");
+    setVoiceNote("Finishing your transcript…");
+    try { recognitionRef.current.stop(); } catch { recognitionRef.current = null; setVoiceState("idle"); }
+  };
+  const cancelVoiceInput = () => {
+    voiceCanceledRef.current = true;
+    setQuestion(voiceDraftRef.current);
+    setVoiceInterim("");
+    try { recognitionRef.current?.abort(); } catch { /* Browser may have already stopped. */ }
+    recognitionRef.current = null;
+    setVoiceState("idle");
+    setVoiceNote("Recording cancelled.");
+  };
+  const toggleReadAloud = (key, text) => {
+    if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) return;
+    if (speakingMessage === key) { window.speechSynthesis.cancel(); speechRef.current = null; setSpeakingMessage(null); return; }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    speechRef.current = utterance;
+    utterance.onend = () => { speechRef.current = null; setSpeakingMessage(null); };
+    utterance.onerror = () => { speechRef.current = null; setSpeakingMessage(null); };
+    setSpeakingMessage(key);
+    window.speechSynthesis.speak(utterance);
+  };
+  const guideSteps = [
+    { title: "Explore the match", text: "Your demo scorecard and innings totals update from saved deliveries in real time." },
+    { title: "Follow every delivery", text: "Read ball-by-ball results and commentary, then inspect earlier deliveries." },
+    { title: "Make an over prediction", text: "Choose a runs range before an over begins. The server checks whether it is still open." },
+    { title: "Join the fan zone", text: "Share a thought with other fans. Messages are moderated before they appear." },
+    { title: "Ask the match", text: "Ask a match-data question by typing or, in supported browsers, by voice." }
+  ];
+  const finishGuide = () => {
+    try { window.localStorage.setItem(`krikbuzz:onboarding:${user.id}`, "complete"); } catch { /* Storage may be blocked; this session can still continue. */ }
+    setGuideStep(null);
+  };
+  const trapGuideFocus = (event) => {
+    if (event.key !== "Tab" || !guideRef.current) return;
+    const controls = [...guideRef.current.querySelectorAll("button:not(:disabled)")];
+    if (!controls.length) return;
+    const first = controls[0]; const last = controls[controls.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   };
   const togglePushNotifications = async () => {
     setPushBusy(true); setPushNote("");
@@ -313,21 +420,26 @@ function App() {
 
   if (authLoading) return <div className="auth-wait" role="status"><span className="spinner" /> Restoring your session…</div>;
   if (!user && offlineLoading) return <div className="auth-wait" role="status"><span className="spinner" /> Checking saved scorecard…</div>;
-  if (!user && offlineSnapshot) return <main className="auth-shell"><section className="auth-card offline-scorecard"><span className="eyebrow">Saved scorecard · offline</span><h1>{offlineSnapshot.match.teamA} vs {offlineSnapshot.match.teamB}</h1><p>Last saved {new Date(offlineSnapshot.savedAt).toLocaleString()}</p><div className="score-result"><strong>{offlineSnapshot.stats.runs}/{offlineSnapshot.stats.wickets}</strong><span>{offlineSnapshot.stats.overs} overs · innings {offlineSnapshot.match.currentInnings}</span></div><ol className="delivery-list">{offlineSnapshot.deliveries.map((ball) => <li key={ball.id || ball.seq}><b>{ball.overNumber}.{ball.deliveryNumber}</b> {ball.batter} · {ballText(ball)}{ball.commentary ? ` — ${ball.commentary}` : ""}</li>)}</ol><p role="status">{isOnline ? "This saved scorecard is available while match data reconnects." : "You are offline. This scorecard may be out of date."}</p><button className="button primary" onClick={() => setOfflineSnapshot(null)}>Sign in</button></section></main>;
-  if (!user) return authMode === "signup" ? <Signup onSignup={onAuthenticated} onSwitchToLogin={() => setAuthMode("login")} /> : <Login onLogin={onAuthenticated} onSwitchToSignup={() => setAuthMode("signup")} />;
+  if (!user && offlineSnapshot) return <main className="auth-shell"><section className="auth-card offline-scorecard"><span className="eyebrow">{offlineSnapshot.match.id === "demo" ? "DEMO SIMULATION · SAVED SCORECARD" : "Saved scorecard · offline"}</span><h1>{offlineSnapshot.match.teamA} vs {offlineSnapshot.match.teamB}</h1><p>Last saved {new Date(offlineSnapshot.savedAt).toLocaleString()}</p><div className="score-result"><strong>{offlineSnapshot.stats.runs}/{offlineSnapshot.stats.wickets}</strong><span>{offlineSnapshot.stats.overs} overs · innings {offlineSnapshot.match.currentInnings}</span></div><ol className="delivery-list">{offlineSnapshot.deliveries.map((ball) => <li key={ball.id || ball.seq}><b>{ball.overNumber}.{ball.deliveryNumber}</b> {ball.batter} · {ballText(ball)}{ball.commentary ? ` — ${ball.commentary}` : ""}</li>)}</ol><p role="status">{isOnline ? "This saved scorecard is available while match data reconnects." : "You are offline. This scorecard may be out of date."}</p><button className="button primary" onClick={() => setOfflineSnapshot(null)}>Sign in</button></section></main>;
+  if (!user) {
+    if (location.pathname === "/signup") return <Signup onSignup={onAuthenticated} onSwitchToLogin={() => navigate("/login")} />;
+    if (location.pathname === "/login") return <Login onLogin={onAuthenticated} onSwitchToSignup={() => navigate("/signup")} />;
+    return <Welcome onGetStarted={() => navigate("/signup")} onSignIn={() => navigate("/login")} />;
+  }
 
-  const connectionText = { live: "LIVE", connecting: "CONNECTING", reconnecting: "RECONNECTING", offline: "OFFLINE" }[connection];
+  const connectionText = { live: "SOCKET LIVE", connecting: "CONNECTING", reconnecting: "RECONNECTING", offline: "OFFLINE" }[connection];
   const nav = [["overview", "Overview"], ["commentary", "Live match"], ["predictions", "Predictions"], ["leaderboard", "Leaderboard"], ["fan-zone", "Fan zone"], ["ask-match", "Ask the match"]];
   return <div className="app-shell">
+    {guideStep !== null && <div className="guide-backdrop"><section ref={guideRef} tabIndex={-1} onKeyDown={trapGuideFocus} className="guide-dialog" role="dialog" aria-modal="true" aria-labelledby="guide-title"><div className="guide-kicker"><span>GETTING STARTED</span><span>{guideStep + 1} / {guideSteps.length}</span></div><div className="guide-progress"><span style={{ width: `${((guideStep + 1) / guideSteps.length) * 100}%` }} /></div><span className="guide-step-icon"><Check size={18} /></span><h2 id="guide-title">{guideSteps[guideStep].title}</h2><p>{guideSteps[guideStep].text}</p><div className="guide-actions"><button className="text-button" onClick={finishGuide}>Skip guide</button><div><button className="button secondary" disabled={guideStep === 0} onClick={() => setGuideStep((step) => step - 1)}><ChevronLeft size={15} /> Back</button>{guideStep < guideSteps.length - 1 ? <button className="button primary" onClick={() => setGuideStep((step) => step + 1)}>Next <ChevronRight size={15} /></button> : <button className="button primary" onClick={finishGuide}>Finish <Check size={15} /></button>}</div></div></section></div>}
     <header className="topbar"><a className="brand" href="#overview" aria-label="Krikbuzz Live home"><span className="brand-mark"><Activity size={20} /></span><span className="brand-name">KRikBUZZ <b>LIVE</b></span></a>
       <nav className={`main-nav ${menuOpen ? "is-open" : ""}`} aria-label="Main navigation">{nav.map(([id, label]) => <a key={id} href={`#${id}`} onClick={() => setMenuOpen(false)}>{label}</a>)}</nav>
       <div className="topbar-actions"><span className={`connection ${connection}`}><i />{connectionText}</span>{installPrompt && <button className="text-button" onClick={async () => { await installPrompt.prompt(); setInstallPrompt(null); }}>Install app</button>}<button className="profile-trigger" onClick={() => setProfileOpen((open) => !open)} aria-expanded={profileOpen} aria-label="Open user profile"><span>{user.name?.slice(0, 1)?.toUpperCase() || "F"}</span><span className="profile-name">{user.name}</span></button><button className="icon-button mobile-menu" aria-label={menuOpen ? "Close menu" : "Open menu"} onClick={() => setMenuOpen((open) => !open)}>{menuOpen ? <X size={19} /> : <Menu size={19} />}</button>
-      {profileOpen && <div className="profile-popover"><strong>{user.name}</strong><span>{user.email}</span><em>{user.role || "FAN"}</em>{pushSupported ? <><button className="text-button push-toggle" disabled={pushBusy || !pushConfigured} onClick={togglePushNotifications}><Bell size={15} />{pushBusy ? "Updating alerts…" : pushEnabled ? "Disable wicket alerts" : "Enable wicket alerts"}</button><span className="push-note" role="status">{pushNote || (!pushConfigured ? "Wicket alerts are not configured on this server." : pushEnabled ? "Wicket alerts are on for this device." : "Wicket alerts are off for this device.")}</span></> : <span className="push-note">Push notifications are not supported by this browser.</span>}<button className="text-button danger-text" onClick={onLogout}><LogOut size={15} /> Sign out</button></div>}</div>
+      {profileOpen && <div className="profile-popover"><strong>{user.name}</strong><span>{user.email}</span><em>{user.role || "FAN"}</em><button className="text-button" onClick={() => { setGuideStep(0); setProfileOpen(false); }}>Replay getting started</button>{pushSupported ? <><button className="text-button push-toggle" disabled={pushBusy || !pushConfigured} onClick={togglePushNotifications}><Bell size={15} />{pushBusy ? "Updating alerts…" : pushEnabled ? "Disable wicket alerts" : "Enable wicket alerts"}</button><span className="push-note" role="status">{pushNote || (!pushConfigured ? "Wicket alerts are not configured on this server." : pushEnabled ? "Wicket alerts are on for this device." : "Wicket alerts are off for this device.")}</span></> : <span className="push-note">Push notifications are not supported by this browser.</span>}<button className="text-button danger-text" onClick={onLogout}><LogOut size={15} /> Sign out</button></div>}</div>
     </header>
     <main className="dashboard-layout" id="overview">
-      <section className="page-heading"><div><div className="eyebrow">Your cricket universe</div><h1>Match centre</h1><p>Follow every delivery, insight and fan moment.</p></div><div className="match-picker-wrap">{matches.length > 1 && <label className="sr-only" htmlFor="match-select">Choose match</label>}<select id="match-select" value={match?.id || ""} onChange={(e) => setMatch(matches.find((m) => m.id === e.target.value) || null)} disabled={!matches.length}>{matches.length ? matches.map((item) => <option key={item.id} value={item.id}>{item.teamA} vs {item.teamB} · {item.status}</option>) : <option value="">No match available</option>}</select></div></section>
+      <section className="page-heading"><div><div className="eyebrow">Your cricket universe</div><h1>Match centre</h1><p>Follow every delivery, insight and fan moment.</p></div><div className="match-picker-wrap">{matches.length > 1 && <label className="sr-only" htmlFor="match-select">Choose match</label>}<select id="match-select" value={match?.id || ""} onChange={(e) => setMatch(matches.find((m) => m.id === e.target.value) || null)} disabled={!matches.length}>{matches.length ? matches.map((item) => <option key={item.id} value={item.id}>{item.id === "demo" ? "DEMO · " : ""}{item.teamA} vs {item.teamB} · {item.status}</option>) : <option value="">No match available</option>}</select></div></section>
       {matchLoading && !match ? <section className="panel loading-panel" role="status"><span className="spinner" /> Loading match centre…</section> : matchError && !match ? <section className="panel error-panel" role="alert"><strong>Match centre unavailable</strong><p>{matchError}</p><button className="button secondary" onClick={loadMatches}><RefreshCw size={15} /> Try again</button></section> : !match ? <section className="panel empty-panel"><div className="empty-icon"><Activity /></div><h2>No matches available</h2><p>There are no matches in the match centre yet. Check back when a match is added.</p></section> : <>
-        <section className="match-card" aria-label="Current match score"><div className="match-card-top"><div><span className="match-label">{match.status === "LIVE" ? "LIVE CRICKET" : `${match.status} MATCH`}</span><h2>{match.teamA} <small>vs</small> {match.teamB}</h2></div><span className={`status-badge ${match.status === "LIVE" ? "live" : ""}`}><i />{match.status}</span></div>
+        <section className="match-card" aria-label="Current match score"><div className="match-card-top"><div><span className="match-label">{match.id === "demo" ? `DEMO SIMULATION · ${match.status === "COMPLETED" ? "COMPLETED" : "GENERATED CRICKET DATA"}` : match.status === "COMPLETED" ? "COMPLETED MATCH" : match.status === "LIVE" ? "LIVE STATUS · DATA SOURCE UNVERIFIED" : "UPCOMING MATCH"}</span><h2>{match.teamA} <small>vs</small> {match.teamB}</h2></div><span className={`status-badge ${match.status === "LIVE" ? "live" : ""}`}><i />{match.status === "COMPLETED" ? "COMPLETED" : match.id === "demo" ? "DEMO" : match.status === "LIVE" ? "LIVE · UNVERIFIED" : "UPCOMING"}</span></div>
           <div className="score-main"><div className="score-team"><span className="team-code">{match.teamA?.slice(0, 3)?.toUpperCase()}</span><strong>{match.teamA}</strong></div><div className="score-result"><strong>{stats.runs}<span>/</span>{stats.wickets}</strong><span>{stats.overs} overs</span></div><div className="score-team align-right"><strong>{match.teamB}</strong><span className="team-code">{match.teamB?.slice(0, 3)?.toUpperCase()}</span></div></div>
           <div className="score-bottom"><span>Innings {match.currentInnings}</span><span>Run rate <b>{stats.rate}</b></span><span>Latest <b>{latest ? `${latest.overNumber}.${latest.deliveryNumber} · ${ballText(latest)}` : "—"}</b></span></div></section>
         <section className="stats-grid" aria-label="Innings statistics"><Stat label="Runs" value={stats.runs} sub="Current innings" /><Stat label="Wickets" value={stats.wickets} sub="Fallen" accent="danger" /><Stat label="Overs" value={stats.overs} sub="Legal deliveries" /><Stat label="Run rate" value={stats.rate} sub="Runs per over" accent="green" /></section>
@@ -345,7 +457,7 @@ function App() {
         </div>
         <div className="feature-grid lower-grid">
           <section className="panel chat-panel" id="fan-zone"><PanelHeader title="Fan zone" subtitle="Match chat, moderated for everyone" action={<MessageCircle size={17} className="panel-icon" />} /><div className="chat-stream" aria-label="Fan chat messages" aria-live="polite">{chatState === "loading" ? <div className="inline-loading"><span className="spinner" /> Loading chat…</div> : chatState !== "ready" ? <div className="inline-error" role="alert">{chatState}<button className="text-button" onClick={() => { if (match) { setChatState("loading"); apiRequest(`/api/matches/${encodeURIComponent(match.id)}/chat?limit=50`, { auth: true }).then((data) => { setChat(data.messages || []); setChatState("ready"); }).catch((error) => setChatState(friendlyError(error))); } }}>Retry</button></div> : !chat.length ? <Empty title="Be the first to chat" text="Share a thought about the match with other fans." /> : chat.map((message) => <div className={`chat-message ${message.userId === user.id ? "own" : ""}`} key={message.id}><span className="chat-avatar">{message.userName?.slice(0, 1)?.toUpperCase() || "F"}</span><div><div className="chat-meta"><strong>{message.userName}</strong><time>{timeLabel(message.createdAt)}</time></div><p>{message.text}</p></div></div>)}<div ref={chatEndRef} /></div><form className="chat-form" onSubmit={sendChat}><label className="sr-only" htmlFor="chat-input">Write a fan chat message</label><input id="chat-input" value={chatText} onChange={(event) => { setChatText(event.target.value.slice(0, 500)); setChatError(""); }} maxLength={500} placeholder="Say something about the match…" /><span className="char-count">{chatText.length}/500</span><button className="button primary send-button" disabled={!chatText.trim() || chatSending} aria-label="Send chat message">{chatSending ? <span className="spinner tiny" /> : <Send size={16} />}</button></form>{chatError && <p className="form-error" role="alert">{chatError}</p>}<div className="moderation-note"><ShieldCheck size={14} /> Messages are reviewed before they appear.</div></section>
-          <section className="panel ask-panel" id="ask-match"><PanelHeader title="Ask the match" subtitle="Get answers grounded in match data" action={<Sparkles size={17} className="panel-icon" />} /><div className="ask-stream">{!conversation.length && <div className="ask-welcome"><span className="ask-spark"><Sparkles size={18} /></span><strong>Curious about the game?</strong><p>Ask a question and get an answer from the match data.</p><div className="suggestions">{suggestions.map((item) => <button key={item} type="button" onClick={() => setQuestion(item)}>{item}</button>)}</div></div>}{conversation.map((item, index) => <div className={`ask-message ${item.role}`} key={`${item.role}-${index}`}><span>{item.role === "assistant" ? <Sparkles size={14} /> : user.name?.slice(0, 1)?.toUpperCase()}</span><p>{item.text}</p></div>)}{asking && <div className="ask-message assistant"><span><Sparkles size={14} /></span><p className="pending"><span className="spinner tiny" /> Looking at the match…</p></div>}{askError && <p className="form-error" role="alert">{askError}</p>}<div ref={askEndRef} /></div><form className="ask-form" onSubmit={askMatch}><label className="sr-only" htmlFor="ask-input">Ask a question about this match</label><input id="ask-input" value={question} onChange={(event) => setQuestion(event.target.value.slice(0, 500))} maxLength={500} minLength={3} placeholder="Ask about the match…" /><button className={`icon-button voice-button ${voiceState === "listening" ? "is-listening" : ""}`} type="button" onClick={toggleVoiceInput} aria-label={voiceState === "listening" ? "Stop voice input" : "Speak your question"}><Mic size={16} /></button><button className="button primary send-button" disabled={question.trim().length < 3 || asking} aria-label="Ask the match">{asking ? <span className="spinner tiny" /> : <Send size={16} />}</button></form>{voiceNote && <p className="voice-note" role="status">{voiceNote}</p>}{conversation.length > 0 && <button className="text-button clear-chat" onClick={() => { setConversation([]); setAskError(""); }}>Clear conversation</button>}</section>
+          <section className="panel ask-panel" id="ask-match"><PanelHeader title="Ask the match" subtitle="Get answers grounded in match data" action={<Sparkles size={17} className="panel-icon" />} /><div className="ask-stream">{!conversation.length && <div className="ask-welcome"><span className="ask-spark"><Sparkles size={18} /></span><strong>Curious about the game?</strong><p>Ask a question and get an answer from the match data.</p><div className="suggestions">{suggestions.map((item) => <button key={item} type="button" onClick={() => setQuestion(item)}>{item}</button>)}</div></div>}{conversation.map((item, index) => <div className={`ask-message ${item.role}`} key={`${item.role}-${index}`}><span>{item.role === "assistant" ? <Sparkles size={14} /> : user.name?.slice(0, 1)?.toUpperCase()}</span><p>{item.text}</p>{item.role === "assistant" && "speechSynthesis" in window && "SpeechSynthesisUtterance" in window && <button className="read-aloud" type="button" onClick={() => toggleReadAloud(index, item.text)} aria-label={speakingMessage === index ? "Stop reading answer aloud" : "Read answer aloud"}>{speakingMessage === index ? <VolumeX size={14} /> : <Volume2 size={14} />}</button>}</div>)}{asking && <div className="ask-message assistant"><span><Sparkles size={14} /></span><p className="pending"><span className="spinner tiny" /> Looking at the match…</p></div>}{askError && <p className="form-error" role="alert">{askError}</p>}<div ref={askEndRef} /></div><form className="ask-form" onSubmit={askMatch}><label className="sr-only" htmlFor="ask-input">Ask a question about this match</label><input id="ask-input" value={question} onChange={(event) => setQuestion(event.target.value.slice(0, 500))} maxLength={500} minLength={3} placeholder="Ask about the match…" disabled={asking} /><select className="voice-language" value={voiceLanguage} onChange={(event) => setVoiceLanguage(event.target.value)} aria-label="Voice recognition language"><option value="en-IN">English (India)</option><option value="en-US">English (US)</option><option value="hi-IN">Hindi</option><option value="en-GB">English (UK)</option></select>{voiceState === "listening" || voiceState === "requesting_permission" ? <button className="icon-button voice-button is-listening" type="button" onClick={stopVoiceInput} aria-label="Stop voice recording"><Mic size={16} /></button> : <button className="icon-button voice-button" type="button" onClick={startVoiceInput} aria-label="Start voice recording" disabled={asking || !getSpeechRecognition(window) || !isVoiceSecureContext(window)} title={!getSpeechRecognition(window) ? "Voice input is unavailable in this browser" : !isVoiceSecureContext(window) ? "Voice input needs HTTPS or localhost" : "Speak your question"}><Mic size={16} /></button>}<button className="button primary send-button" disabled={question.trim().length < 3 || asking} aria-label="Ask the match">{asking ? <span className="spinner tiny" /> : <Send size={16} />}</button></form>{voiceState === "listening" && <p className="voice-transcript" aria-live="polite"><span className="voice-dot" /> {voiceInterim ? <><span className="transcript-final">{question.slice(0, Math.max(0, question.length - voiceInterim.length))}</span><em>{voiceInterim}</em></> : "Listening for your question…"}</p>}{(!getSpeechRecognition(window) || !isVoiceSecureContext(window)) && <p className="voice-note" role="status">{!getSpeechRecognition(window) ? "Voice input is unavailable in this browser. You can still type your question." : "Voice input needs HTTPS, or localhost during development."}</p>}{voiceState === "processing" && <p className="voice-note" role="status">Finalizing transcript…</p>}{voiceNote && <p className={`voice-note ${voiceState === "error" ? "voice-error" : ""}`} role="status">{voiceNote}</p>}{(voiceState === "listening" || voiceState === "processing" || voiceState === "error") && <div className="voice-actions">{voiceState !== "error" && <button className="text-button" type="button" onClick={cancelVoiceInput}><X size={14} /> Cancel recording</button>}{voiceState === "error" && <button className="text-button" type="button" onClick={startVoiceInput}><RefreshCw size={14} /> Try again</button>}{voiceState === "error" && <button className="text-button" type="button" onClick={() => { setVoiceState("idle"); setVoiceNote(""); }}>Dismiss</button>}</div>}{conversation.length > 0 && <button className="text-button clear-chat" onClick={() => { setConversation([]); setAskError(""); }}>Clear conversation</button>}</section>
         </div>
         <footer className="dashboard-footer">KRIKBUZZ LIVE <span>·</span> Every ball tells a story.</footer>
       </>}
