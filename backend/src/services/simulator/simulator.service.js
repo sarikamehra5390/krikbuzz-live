@@ -1,4 +1,3 @@
-
 import { prisma } from "../../config/prisma.js";
 
 import {
@@ -13,14 +12,23 @@ import {
 import {
     generateCommentariesForBalls
 } from "../ai/commentary.service.js";
+
 import { consumeAiDailyBudget } from "../ai/usage.service.js";
 import { randomUUID } from "node:crypto";
-import { generateInningsSummary, recoverPendingInningsSummaries } from "../ai/innings-summary.service.js";
+
+import {
+    generateInningsSummary,
+    recoverPendingInningsSummaries
+} from "../ai/innings-summary.service.js";
+
 import { notifyWicket } from "../push/push.service.js";
 import { createSimulatorLeaseManager } from "./lease-manager.js";
 
 
-// Demo players
+// ============================================================
+// DEMO PLAYERS
+// ============================================================
+
 const batters = [
     "Rohit Sharma",
     "Virat Kohli",
@@ -37,31 +45,81 @@ const bowlers = [
 ];
 
 
-// Commentary batch configuration
+// ============================================================
+// CONFIGURATION
+// ============================================================
+
 const COMMENTARY_BATCH_SIZE = 3;
+const COMMENTARY_FLUSH_DELAY_MS = 6000;
+
+const DEMO_OVERS_PER_INNINGS = 20;
+const MAX_WICKETS_PER_INNINGS = 10;
+
+const SIMULATOR_LEASE_MS = 15000;
+
+const SIMULATOR_OWNER =
+    `${process.env.HOSTNAME || "krikbuzz"}-${process.pid}-${randomUUID()}`;
 
 const simulationLocks = new Map();
 
-// Commentary queue
+
+// ============================================================
+// COMMENTARY QUEUE STATE
+// ============================================================
+
 const pendingCommentaryBalls = [];
 
 let commentaryBatchRunning = false;
 let commentaryFlushTimer = null;
 let forceCommentaryFlush = false;
 
-const COMMENTARY_FLUSH_DELAY_MS = 6000;
-const DEMO_OVERS_PER_INNINGS = 20;
-const MAX_WICKETS_PER_INNINGS = 10;
-const SIMULATOR_OWNER = `${process.env.HOSTNAME || "krikbuzz"}-${process.pid}-${randomUUID()}`;
-const SIMULATOR_LEASE_MS = 15000;
-const simulatorLease = createSimulatorLeaseManager({ transaction: (callback) => prisma.$transaction(callback), owner: SIMULATOR_OWNER, ttlMs: SIMULATOR_LEASE_MS });
-const renewSimulatorLease = () => simulatorLease.renew();
-const releaseSimulatorLease = async () => {
-    try { await simulatorLease.release(); }
-    catch (error) { console.error("Unable to release simulator lease:", error.message); }
+
+// ============================================================
+// SIMULATOR LEASE
+// ============================================================
+
+const simulatorLease = createSimulatorLeaseManager({
+    transaction: (callback) => prisma.$transaction(callback, {
+        maxWait: 10000,
+        timeout: 10000
+    }),
+    owner: SIMULATOR_OWNER,
+    ttlMs: SIMULATOR_LEASE_MS
+});
+
+
+// Fail safely if the database cannot confirm lease ownership.
+const renewSimulatorLease = async () => {
+    try {
+        return Boolean(await simulatorLease.renew());
+    } catch (error) {
+        console.error(
+            "Unable to renew simulator lease:",
+            error.message
+        );
+
+        return false;
+    }
 };
 
-// Generate a random delivery
+
+// Release the simulator lease.
+const releaseSimulatorLease = async () => {
+    try {
+        await simulatorLease.release();
+    } catch (error) {
+        console.warn(
+            "Simulator lease release was skipped:",
+            error.message
+        );
+    }
+};
+
+
+// ============================================================
+// RANDOM BALL GENERATOR
+// ============================================================
+
 const generateRandomBall = () => {
 
     const outcomes = [
@@ -92,7 +150,10 @@ const generateRandomBall = () => {
 };
 
 
-// Generate deterministic fallback commentary
+// ============================================================
+// FALLBACK COMMENTARY
+// ============================================================
+
 const generateFallbackCommentary = (ball) => {
 
     if (ball.isWicket) {
@@ -107,7 +168,11 @@ const generateFallbackCommentary = (ball) => {
         return `A no-ball from ${ball.bowler} adds ${ball.totalRuns} run(s).`;
     }
 
-    if (ball.extraType === "BYE" || ball.extraType === "LEG_BYE" || ball.extraType === "PENALTY") {
+    if (
+        ball.extraType === "BYE" ||
+        ball.extraType === "LEG_BYE" ||
+        ball.extraType === "PENALTY"
+    ) {
         return `${ball.extraType.replace("_", " ").toLowerCase()} adds ${ball.extras} extra run(s).`;
     }
 
@@ -119,18 +184,36 @@ const generateFallbackCommentary = (ball) => {
 };
 
 
-// Generate, save and broadcast commentary for one batch
+// ============================================================
+// PROCESS ONE COMMENTARY BATCH
+// ============================================================
+
 const processCommentaryBatch = async (balls) => {
+
+    if (!Array.isArray(balls) || balls.length === 0) {
+        return;
+    }
 
     let commentaryMap = null;
 
-    // 1. Attempt AI commentary generation
+    // Attempt AI commentary generation.
     try {
+
+        const configuredBudget = Number.parseInt(
+            process.env.COMMENTARY_DAILY_AI_BUDGET || "90",
+            10
+        );
+
+        const dailyBudget =
+            Number.isFinite(configuredBudget) && configuredBudget > 0
+                ? configuredBudget
+                : 90;
 
         const allowed = await consumeAiDailyBudget(
             "commentary",
-            process.env.COMMENTARY_DAILY_AI_BUDGET || 90
+            dailyBudget
         );
+
         if (!allowed) {
             throw new Error(
                 "Commentary API request budget exhausted."
@@ -151,23 +234,21 @@ const processCommentaryBatch = async (balls) => {
         );
     }
 
-    // 2. Save each commentary independently
+
+    // Save commentary independently for every ball.
     for (const ball of balls) {
 
         const aiCommentary = commentaryMap?.get(ball.seq);
 
-        const commentary = aiCommentary ||
-            generateFallbackCommentary(ball);
+        const commentary =
+            aiCommentary || generateFallbackCommentary(ball);
 
-        // GENERATED means AI text.
-        // FAILED means deterministic fallback text.
         const commentaryStatus = aiCommentary
             ? "GENERATED"
             : "FAILED";
 
         try {
 
-            // Save commentary in PostgreSQL
             const updatedBall = await prisma.ball.update({
                 where: {
                     id: ball.id
@@ -179,7 +260,6 @@ const processCommentaryBatch = async (balls) => {
                 }
             });
 
-            // Broadcast commentary separately from the ball
             broadcastCommentary(updatedBall);
 
             console.log(
@@ -196,22 +276,31 @@ const processCommentaryBatch = async (balls) => {
     }
 };
 
+
+// ============================================================
+// COMMENTARY FLUSH SCHEDULER
+// ============================================================
+
 const scheduleCommentaryFlush = () => {
+
     if (commentaryFlushTimer) {
         return;
     }
 
     commentaryFlushTimer = setTimeout(() => {
+
         commentaryFlushTimer = null;
 
-        // Process even if fewer than three balls are waiting
         void processCommentaryQueue(true);
 
     }, COMMENTARY_FLUSH_DELAY_MS);
 };
 
 
-// Process queued commentary batches sequentially
+// ============================================================
+// PROCESS COMMENTARY QUEUE
+// ============================================================
+
 const processCommentaryQueue = async (flushPartial = false) => {
 
     if (flushPartial) {
@@ -228,7 +317,10 @@ const processCommentaryQueue = async (flushPartial = false) => {
 
         while (
             pendingCommentaryBalls.length >= COMMENTARY_BATCH_SIZE ||
-            (forceCommentaryFlush && pendingCommentaryBalls.length > 0)
+            (
+                forceCommentaryFlush &&
+                pendingCommentaryBalls.length > 0
+            )
         ) {
 
             const batchSize = Math.min(
@@ -241,7 +333,6 @@ const processCommentaryQueue = async (flushPartial = false) => {
                 batchSize
             );
 
-            // Reset force flag when processing a partial batch
             if (batchSize < COMMENTARY_BATCH_SIZE) {
                 forceCommentaryFlush = false;
             }
@@ -269,16 +360,26 @@ const processCommentaryQueue = async (flushPartial = false) => {
             pendingCommentaryBalls.length >= COMMENTARY_BATCH_SIZE ||
             forceCommentaryFlush
         ) {
+
             void processCommentaryQueue();
 
         } else if (pendingCommentaryBalls.length > 0) {
+
             scheduleCommentaryFlush();
         }
     }
 };
 
-// Add a ball to the commentary queue
+
+// ============================================================
+// ADD BALL TO COMMENTARY QUEUE
+// ============================================================
+
 const queueBallForCommentary = (ball) => {
+
+    if (!ball) {
+        return;
+    }
 
     pendingCommentaryBalls.push(ball);
 
@@ -294,12 +395,16 @@ const queueBallForCommentary = (ball) => {
         void processCommentaryQueue();
 
     } else {
+
         scheduleCommentaryFlush();
     }
 };
 
 
-// Score a completed over without blocking ball broadcasting
+// ============================================================
+// SCORE COMPLETED OVER
+// ============================================================
+
 const processOverScoring = async (ball) => {
 
     try {
@@ -317,156 +422,432 @@ const processOverScoring = async (ball) => {
 
     } catch (error) {
 
-        console.error("Over scoring failed:", error);
+        console.error(
+            "Over scoring failed:",
+            error
+        );
     }
 };
 
 
-// Generate and save one ball
+// ============================================================
+// SIMULATE ONE BALL
+// ============================================================
+
 const simulateBallUnlocked = async (matchId = "demo") => {
-    const result = await prisma.$transaction(async (tx) => {
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`match:${matchId}:simulator`}))`;
-        const match = await tx.match.findUnique({ where: { id: matchId } });
-        if (!match || match.status !== "LIVE") return { ball: null, endedInnings: null };
 
-        const inningsNumber = match.currentInnings;
-        const battingPlayers = inningsNumber % 2 === 1 ? batters : bowlers;
-        const bowlingPlayers = inningsNumber % 2 === 1 ? bowlers : batters;
-        const [legalBalls, wickets, latestBall] = await Promise.all([
-            tx.ball.count({ where: { matchId, inningsNumber, isLegalDelivery: true } }),
-            tx.ball.count({ where: { matchId, inningsNumber, isWicket: true } }),
-            tx.ball.findFirst({ where: { matchId }, orderBy: { seq: "desc" }, select: { seq: true } })
-        ]);
-        const finishInnings = async () => {
-            await tx.inningsSummary.upsert({
-                where: { matchId_inningsNumber: { matchId, inningsNumber } },
-                create: { matchId, inningsNumber, summary: "Summary is being prepared.", highlights: [], status: "PENDING" },
-                update: {}
+    const result = await prisma.$transaction(
+        async (tx) => {
+
+            // PostgreSQL advisory transaction lock.
+            // Return an integer to Prisma rather than PostgreSQL void.
+            await tx.$queryRaw`
+                WITH advisory_lock AS MATERIALIZED (
+                    SELECT pg_advisory_xact_lock(
+                        hashtext(${`${matchId}:simulator`})
+                    )
+                )
+                SELECT 1 AS acquired
+                FROM advisory_lock
+            `;
+
+
+            // Fetch match.
+            const match = await tx.match.findUnique({
+                where: {
+                    id: matchId
+                }
             });
-            await tx.match.update({ where: { id: matchId }, data: { currentInnings: { increment: 1 }, status: "LIVE" } });
-            return inningsNumber;
-        };
 
-        if (legalBalls >= DEMO_OVERS_PER_INNINGS * 6 || wickets >= MAX_WICKETS_PER_INNINGS) {
-            return { ball: null, endedInnings: await finishInnings() };
+            if (!match || match.status !== "LIVE") {
+                return {
+                    ball: null,
+                    endedInnings: null
+                };
+            }
+
+
+            const inningsNumber = match.currentInnings;
+
+            const battingPlayers =
+                inningsNumber % 2 === 1
+                    ? batters
+                    : bowlers;
+
+            const bowlingPlayers =
+                inningsNumber % 2 === 1
+                    ? bowlers
+                    : batters;
+
+
+            // Calculate current innings statistics.
+            const [
+                legalBalls,
+                wickets,
+                latestBall
+            ] = await Promise.all([
+
+                tx.ball.count({
+                    where: {
+                        matchId,
+                        inningsNumber,
+                        isLegalDelivery: true
+                    }
+                }),
+
+                tx.ball.count({
+                    where: {
+                        matchId,
+                        inningsNumber,
+                        isWicket: true
+                    }
+                }),
+
+                tx.ball.findFirst({
+                    where: {
+                        matchId
+                    },
+                    orderBy: {
+                        seq: "desc"
+                    },
+                    select: {
+                        seq: true
+                    }
+                })
+            ]);
+
+
+            // Finish current innings.
+            const finishInnings = async () => {
+
+                await tx.inningsSummary.upsert({
+                    where: {
+                        matchId_inningsNumber: {
+                            matchId,
+                            inningsNumber
+                        }
+                    },
+
+                    create: {
+                        matchId,
+                        inningsNumber,
+                        summary: "Summary is being prepared.",
+                        highlights: [],
+                        status: "PENDING"
+                    },
+
+                    update: {}
+                });
+
+
+                await tx.match.update({
+                    where: {
+                        id: matchId
+                    },
+
+                    data: {
+                        currentInnings: {
+                            increment: 1
+                        },
+                        status: "LIVE"
+                    }
+                });
+
+                return inningsNumber;
+            };
+
+
+            // Check whether innings has already ended.
+            if (
+                legalBalls >= DEMO_OVERS_PER_INNINGS * 6 ||
+                wickets >= MAX_WICKETS_PER_INNINGS
+            ) {
+
+                return {
+                    ball: null,
+                    endedInnings: await finishInnings()
+                };
+            }
+
+
+            // Generate delivery outcome.
+            const outcome = generateRandomBall();
+
+            const isWide = outcome === "WIDE";
+            const isWicket = outcome === "WICKET";
+
+            const runsOffBat =
+                typeof outcome === "number"
+                    ? outcome
+                    : 0;
+
+            const extras = isWide ? 1 : 0;
+
+            const extraType = isWide
+                ? "WIDE"
+                : null;
+
+            const isLegalDelivery = !isWide;
+
+
+            // Calculate over and ball number.
+            const overNumber =
+                Math.floor(legalBalls / 6) + 1;
+
+            const deliveryNumber =
+                (legalBalls % 6) + 1;
+
+
+            // Create ball record.
+            const ball = await tx.ball.create({
+
+                data: {
+
+                    matchId,
+
+                    seq: (latestBall?.seq ?? 0) + 1,
+
+                    inningsNumber,
+
+                    overNumber,
+
+                    deliveryNumber,
+
+                    batter: battingPlayers[0],
+
+                    bowler: bowlingPlayers[0],
+
+                    runsOffBat,
+
+                    extras,
+
+                    totalRuns: runsOffBat + extras,
+
+                    extraType,
+
+                    isLegalDelivery,
+
+                    isWicket,
+
+                    dismissedPlayer: isWicket
+                        ? battingPlayers[0]
+                        : null,
+
+                    wicketType: isWicket
+                        ? "BOWLED"
+                        : null
+                }
+            });
+
+
+            // Calculate updated innings state.
+            const nextLegalBalls =
+                legalBalls + Number(isLegalDelivery);
+
+            const nextWickets =
+                wickets + Number(isWicket);
+
+
+            // Check whether this delivery completed the innings.
+            const endedInnings =
+                nextLegalBalls >= DEMO_OVERS_PER_INNINGS * 6 ||
+                nextWickets >= MAX_WICKETS_PER_INNINGS
+                    ? await finishInnings()
+                    : null;
+
+
+            return {
+                ball,
+                endedInnings
+            };
+
+        },
+        {
+            maxWait: 10000,
+            timeout: 15000
         }
-
-        const outcome = generateRandomBall();
-        const isWide = outcome === "WIDE";
-        const isWicket = outcome === "WICKET";
-        const runsOffBat = typeof outcome === "number" ? outcome : 0;
-        const extras = isWide ? 1 : 0;
-        const extraType = isWide ? "WIDE" : null;
-        const isLegalDelivery = !isWide;
-        const overNumber = Math.floor(legalBalls / 6) + 1;
-        const deliveryNumber = (legalBalls % 6) + 1;
-        const ball = await tx.ball.create({ data: {
-            matchId,
-            seq: (latestBall?.seq ?? 0) + 1,
-            inningsNumber,
-            overNumber,
-            deliveryNumber,
-            batter: battingPlayers[0],
-            bowler: bowlingPlayers[0],
-            runsOffBat,
-            extras,
-            totalRuns: runsOffBat + extras,
-            extraType,
-            isLegalDelivery,
-            isWicket,
-            dismissedPlayer: isWicket ? battingPlayers[0] : null,
-            wicketType: isWicket ? "BOWLED" : null
-        } });
-        const nextLegalBalls = legalBalls + Number(isLegalDelivery);
-        const nextWickets = wickets + Number(isWicket);
-        const endedInnings = nextLegalBalls >= DEMO_OVERS_PER_INNINGS * 6 || nextWickets >= MAX_WICKETS_PER_INNINGS
-            ? await finishInnings()
-            : null;
-        return { ball, endedInnings };
-    });
-
-    const { ball, endedInnings } = result;
-    if (endedInnings !== null) {
-        void generateInningsSummary(matchId, endedInnings).catch((error) => console.error("Innings summary failed:", error.message));
-    }
-    if (!ball) return null;
-
-    // FIRST: Broadcast the ball immediately
-    broadcastBall(ball);
-    if (ball.isWicket) void notifyWicket(ball).catch((error) => console.error("Wicket notification failed:", error.message));
-
-    console.log(
-        `Ball ${ball.seq}: ${ball.totalRuns} runs | ${overNumber}.${deliveryNumber}`
     );
 
-    // SECOND: Queue commentary without blocking live delivery
+
+    const {
+        ball,
+        endedInnings
+    } = result;
+
+
+    // Generate innings summary outside the transaction.
+    if (endedInnings !== null) {
+
+        void generateInningsSummary(
+            matchId,
+            endedInnings
+        ).catch((error) => {
+
+            console.error(
+                "Innings summary failed:",
+                error.message
+            );
+        });
+    }
+
+
+    if (!ball) {
+        return null;
+    }
+
+
+    // FIRST: Broadcast ball immediately.
+    broadcastBall(ball);
+
+
+    // Send wicket notification independently.
+    if (ball.isWicket) {
+
+        void notifyWicket(ball).catch((error) => {
+
+            console.error(
+                "Wicket notification failed:",
+                error.message
+            );
+        });
+    }
+
+
+    // IMPORTANT:
+    // Use ball.overNumber and ball.deliveryNumber.
+    // The original local variables were scoped inside the transaction.
+    console.log(
+        `Ball ${ball.seq}: ${ball.totalRuns} runs | ${ball.overNumber}.${ball.deliveryNumber}`
+    );
+
+
+    // SECOND: Queue commentary without blocking live delivery.
     queueBallForCommentary(ball);
 
-    // THIRD: Score completed overs independently
+
+    // THIRD: Score completed overs independently.
     if (
         ball.isLegalDelivery &&
         ball.deliveryNumber === 6
     ) {
+
         void processOverScoring(ball);
     }
+
 
     return ball;
 };
 
 
-// Serialize local simulator/admin requests per match. The database's unique
-// (matchId, seq) constraint remains the cross-instance safety net.
+// ============================================================
+// SERIALIZE SIMULATOR REQUESTS PER MATCH
+// ============================================================
+
 export const simulateBall = async (matchId = "demo") => {
-    const previous = simulationLocks.get(matchId) || Promise.resolve();
-    const current = previous.catch(() => {}).then(() => simulateBallUnlocked(matchId));
+
+    const previous =
+        simulationLocks.get(matchId) || Promise.resolve();
+
+    const current = previous
+        .catch(() => {})
+        .then(() => simulateBallUnlocked(matchId));
+
     simulationLocks.set(matchId, current);
+
     try {
+
         return await current;
+
     } finally {
-        if (simulationLocks.get(matchId) === current) simulationLocks.delete(matchId);
+
+        if (simulationLocks.get(matchId) === current) {
+            simulationLocks.delete(matchId);
+        }
     }
 };
 
-// Start continuous simulation
+
+// ============================================================
+// CONTINUOUS SIMULATOR
+// ============================================================
+
 let simulatorTimer = null;
 let simulatorRunning = false;
 
 
+// ============================================================
+// START DEMO SIMULATOR
+// ============================================================
+
 export const startDemoSimulator = async () => {
 
     if (simulatorRunning) {
-        console.log("Demo simulator is already running");
+
+        console.log(
+            "Demo simulator is already running"
+        );
+
         return;
     }
 
+
+    // Create demo match if it does not exist.
     await prisma.match.upsert({
-        where: { id: "demo" },
-        update: { status: "LIVE" },
+
+        where: {
+            id: "demo"
+        },
+
+        update: {
+            status: "LIVE"
+        },
+
         create: {
+
             id: "demo",
+
             teamA: "India",
+
             teamB: "Australia",
+
             status: "LIVE",
+
             currentInnings: 1
         }
     });
 
+
     simulatorRunning = true;
 
-    console.log("Demo cricket simulator started");
+    console.log(
+        "Demo cricket simulator started"
+    );
 
+
+    // Attempt to acquire simulator lease.
     const isLeader = await renewSimulatorLease();
 
-    // Recover unfinished commentary from previous sessions
+
+    // Recover unfinished AI work only after acquiring the lease.
     if (isLeader) {
+
         try {
+
             await recoverPendingCommentary();
+
             await recoverPendingInningsSummaries("demo");
+
         } catch (error) {
-            console.error("Unable to recover pending AI work:", error.message);
+
+            console.error(
+                "Unable to recover pending AI work:",
+                error.message
+            );
         }
     }
 
+
+    // Run next ball.
     const runNextBall = async () => {
 
         if (!simulatorRunning) {
@@ -474,12 +855,25 @@ export const startDemoSimulator = async () => {
         }
 
         try {
-            if (await renewSimulatorLease()) await simulateBall("demo");
+
+            const ownsLease = await renewSimulatorLease();
+
+            if (ownsLease) {
+                await simulateBall("demo");
+            }
+
         } catch (error) {
-            console.error("Simulator error:", error);
+
+            console.error(
+                "Simulator error:",
+                error
+            );
         }
 
+
+        // Schedule the next delivery.
         if (simulatorRunning) {
+
             simulatorTimer = setTimeout(
                 runNextBall,
                 3000
@@ -487,7 +881,8 @@ export const startDemoSimulator = async () => {
         }
     };
 
-    // Generate the first ball after 3 seconds
+
+    // Generate first ball after 3 seconds.
     simulatorTimer = setTimeout(
         runNextBall,
         3000
@@ -495,76 +890,113 @@ export const startDemoSimulator = async () => {
 };
 
 
+// ============================================================
+// STOP DEMO SIMULATOR
+// ============================================================
+
 export const stopDemoSimulator = () => {
 
     simulatorRunning = false;
 
     if (simulatorTimer) {
+
         clearTimeout(simulatorTimer);
+
         simulatorTimer = null;
     }
 
     void releaseSimulatorLease();
 
-    console.log("Demo simulator stopped");
+    console.log(
+        "Demo simulator stopped"
+    );
 };
 
 
-
+// ============================================================
+// RECOVER PENDING COMMENTARY
+// ============================================================
 
 const recoverPendingCommentary = async () => {
 
     const matchId = "demo";
 
-    // Recover only the latest 6 pending deliveries for AI
     const MAX_RECOVERY_BALLS = 6;
 
+
+    // Get latest pending commentary records.
     const recentPendingBalls = await prisma.ball.findMany({
+
         where: {
+
             matchId,
+
             commentaryStatus: "PENDING"
         },
+
         orderBy: {
+
             seq: "desc"
         },
+
         take: MAX_RECOVERY_BALLS
     });
 
+
     if (recentPendingBalls.length === 0) {
-        console.log("No pending commentary to recover.");
+
+        console.log(
+            "No pending commentary to recover."
+        );
+
         return;
     }
 
-    // Old historical deliveries receive a neutral fallback
+
+    // Older historical records receive fallback commentary.
     const oldestRecoveredSeq =
         recentPendingBalls[recentPendingBalls.length - 1].seq;
 
+
     const historicalResult = await prisma.ball.updateMany({
+
         where: {
-            matchId: "demo",
+
+            matchId,
+
             commentaryStatus: "PENDING",
+
             seq: {
                 lt: oldestRecoveredSeq
             }
         },
+
         data: {
-            commentary: "Commentary unavailable for this earlier delivery.",
+
+            commentary:
+                "Commentary unavailable for this earlier delivery.",
+
             commentaryStatus: "FAILED"
         }
     });
+
 
     console.log(
         `Historical pending records marked as fallback: ${historicalResult.count}`
     );
 
-    // Process recent deliveries in chronological order
+
+    // Process latest deliveries in chronological order.
     recentPendingBalls.reverse();
+
 
     console.log(
         `Recovering ${recentPendingBalls.length} recent commentary records.`
     );
 
+
     for (const ball of recentPendingBalls) {
+
         queueBallForCommentary(ball);
     }
 };
