@@ -11,11 +11,14 @@ async function resetDemoMatch() {
         throw new Error("DATABASE_URL is missing.");
     }
 
+    if (process.env.DEMO_RESET_BRANCH !== "krikbuzz-staging") {
+        throw new Error("Refusing reset. Verify the Neon dashboard branch, then set DEMO_RESET_BRANCH=krikbuzz-staging explicitly.");
+    }
+
     const databaseUrl = new URL(process.env.DATABASE_URL);
     const host = databaseUrl.hostname;
 
     console.log("\n========== DEMO MATCH RESET ==========");
-    console.log("Database host:", host);
     console.log("Match ID:", MATCH_ID);
 
     if (!host.endsWith(".neon.tech")) {

@@ -35,20 +35,21 @@ The script opens 50 clients, checks each client's persisted sequence set, counts
 
 ## Migration review and staging procedure
 
-The initial AI usage migration is expected to be applied already. New migrations add innings status and the simulator lease, a summary budget counter, and new push subscription/delivery tables. These changes preserve existing user, ball, prediction and chat rows. Prisma validates the schema locally. The database was unreachable, so migration status/deployment remains unknown and no migration was applied during this sprint. Confirm `DATABASE_URL` points to the `krikbuzz-staging` branch, then follow the PowerShell staging procedure in `DOCUMENTATION.md`. Never use `db push` or reset.
+The initial AI usage migration is expected to be applied already. New migrations add innings status and the simulator lease, a summary budget counter, and new push subscription/delivery tables. These changes preserve existing user, ball, prediction and chat rows. Prisma validates the schema locally. The task brief reports successful production migration deployment; this audit confirmed the live API database probe but did not query migration history or run migration commands. Follow the PowerShell staging procedure in `DOCUMENTATION.md` only when needed, after confirming the staging branch. Never use `db push` or reset.
 
 Existing `backend/test-adjacent-scoring.js` and `backend/test-commentary.js` are manual scripts that query the configured database and demo match; they are excluded from `npm test` because they are not isolated and the former creates temporary records. `backend/test-moderation.js` calls a live provider. Run these only in a suitable development/staging environment with the necessary credentials.
 
 ## Results from this workspace
 
-- `node --test tests/*.test.js`: 38 passed, 0 failed.
+- `npm test`: 39 passed, 0 failed.
 - Prisma Client generation: succeeded for the updated schema.
 - Frontend ESLint: passed.
 - Frontend Vite production build: passed.
 - Backend changed-file syntax checks: passed.
-- Browser: existing Vite frontend rendered the login screen; a 375px viewport review showed the compact mobile form. No authenticated API flow was exercised.
-- `GET http://localhost:5000/api/health`: connection refused. API contracts, database migration application, provider behavior, 50-client latency and reconnect integration remain unverified.
-- The three additive migrations were validated locally but not applied. Real Redis, provider-backed Web Push, authenticated browser notifications, 50-client latency and reconnect integration remain unverified.
+- Browser UI review: stopped when the physical Escape key was pressed; desktop/mobile layout, accessibility, console output, and authenticated flows were not verified in this audit.
+- Local `GET http://localhost:5000/api/health`: connection refused. API contracts, route/database integration, provider behavior, 50-client latency and reconnect integration remain unverified locally.
+- Live read-only checks: Render `/api/health` returned 200; `/api/db-check` returned connected; Vercel root, manifest, worker and icon returned 200; CORS preflight for the exact Vercel origin returned 204 with that origin allowed. The deployed JS bundle contained the production API origin and no localhost API origin.
+- Three additive migrations validate locally. The task brief reports production migration deployment; migration history was not independently queried. Real provider-backed push, authenticated browser permission/subscription flow and 50-client latency remain unverified by this audit.
 - Redis adapter and push delivery libraries are installed; Redis Pub/Sub, shared counter, reconnect and push delivery behaviors passed mocked unit tests.
 
 ## Remaining test gaps

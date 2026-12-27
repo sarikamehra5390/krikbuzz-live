@@ -4,7 +4,7 @@ Audit refreshed: 2026-12-26
 
 ## Scope and environment
 
-This audit reflects the current working tree. The active database is intended to be the `krikbuzz-staging` branch. PostgreSQL connectivity was unavailable during this verification, so migrations and database-backed runtime flows were not run. No production database was contacted or modified. Local `.env` files and credentials were not read into this report.
+This audit reflects the current working tree. The task brief reports production migrations completed successfully. A read-only call to the deployed API's `/api/db-check` returned `connected`; this does not expose or verify the migration history. No direct database connection, migration command or production write was made. Local `.env` files and credentials were not read into this report.
 
 ## Implemented
 
@@ -21,9 +21,11 @@ This audit reflects the current working tree. The active database is intended to
 
 - Local backend test, frontend lint/build, Prisma schema validation and syntax checks are run and recorded in `TESTING.md`.
 - Redis Pub/Sub, subscriber reconnect, event de-duplication, shared Redis rate-limit counters, push subscription lifecycle, wicket delivery and simulator lease logic have mocked unit coverage.
-- Real Redis, VAPID provider, PostgreSQL migrations, authenticated browser push, two-instance traffic and the 50-client benchmark remain unverified because staging connectivity and live credentials were unavailable.
+- Real Redis and VAPID provider operation, authenticated browser push, and the 50-client benchmark remain unverified in this audit. User-provided evidence reports a successful local two-instance Redis check, an actual wicket push, and completed production migrations; those actions were not independently repeated.
 - Redis Pub/Sub is not durable. Postgres remains the source of truth and clients recover missed balls through replay after reconnect. Chat/commentary events can be missed during a Redis outage by already-connected remote clients.
-- The simulator requires the additive migration for `SimulatorLease`. Push routes require the push-subscription migration. Apply all unapplied migrations from the staging branch before deploying this version.
+- The simulator requires the additive migration for `SimulatorLease`. Push routes require the push-subscription migration. The task brief reports these migrations applied in production; staging should have the same migration set before deploying this version there.
+- Prediction submission now shares the simulator's transaction advisory lock, so the over-start check and insert serialize with the first ball. The Ask Match controller no longer logs user questions, and unsupported numeric/player queries are refused before AI generation.
+- The staging reset utility now requires an explicit `DEMO_RESET_BRANCH=krikbuzz-staging` opt-in in addition to its interactive confirmation. It was inspected, not run.
 - No production deployment, 100k-client test or provider-backed push test is claimed.
 
 ## Migration safety

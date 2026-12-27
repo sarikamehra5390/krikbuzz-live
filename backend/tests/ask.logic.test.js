@@ -1,7 +1,7 @@
 import "dotenv/config";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { answerFromDatabase } from "../src/services/ai/ask.service.js";
+import { answerFromDatabase, getSafeUnsupportedAnswer } from "../src/services/ai/ask.service.js";
 
 const context = {
     score: { runs: 28, wickets: 1, overs: "4.3", legalBalls: 27, runRate: 6.22 },
@@ -23,4 +23,11 @@ test("deterministic Ask Match reports tied top scorers and individual facts", ()
 
 test("unsupported questions are left for the provider or safe fallback", () => {
     assert.equal(answerFromDatabase("What will happen next over?", context), null);
+});
+
+test("unknown player statistics and unrelated questions are refused before reaching the provider", () => {
+    assert.equal(getSafeUnsupportedAnswer("How many runs did Unknown Player score?", context), "That statistic is not available in the current match data.");
+    assert.equal(getSafeUnsupportedAnswer("What did Unknown Player do?", context), "That player is not present in the current match data.");
+    assert.match(getSafeUnsupportedAnswer("What is the weather?", context), /stored match data/);
+    assert.match(getSafeUnsupportedAnswer("Who will win the next over?", context), /stored match data/);
 });

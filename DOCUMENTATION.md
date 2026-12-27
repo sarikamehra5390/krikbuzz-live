@@ -13,6 +13,7 @@ Copy `backend/.env.example` to `backend/.env` and fill values locally. Copy `fro
 | `OPENAI_API_KEY` | Backend only | Chat moderation |
 | `GROQ_API_KEY` | Backend only | Commentary and unsupported Ask Match requests |
 | `GROQ_MODEL` | Backend only | Hosted Groq model selection |
+| `SUMMARY_GROQ_MODEL` | Backend only | Model used for completed innings summaries; the example selects Qwen 3.8 27B |
 | `COMMENTARY_DAILY_AI_BUDGET` | Backend | Maximum commentary provider calls per UTC day (one call can cover up to three balls) |
 | `ASK_MATCH_DAILY_AI_BUDGET` | Backend | Maximum Ask Match provider calls per UTC day |
 | `MODERATION_DAILY_AI_BUDGET` | Backend | Maximum moderation provider calls per UTC day |
@@ -46,6 +47,8 @@ Copy `backend/.env.example` to `backend/.env` and fill values locally. Copy `fro
 ## Admin bootstrap
 
 Promote an existing, verified account from the backend directory with `npm run bootstrap:admin -- user@example.com --confirm`. The command refuses to create accounts and prints only the target email and result. Treat this command as privileged access and run it only with the intended database configured.
+
+`backend/scripts/reset-demo-staging.js` is destructive by design and is not part of normal setup. It requires a Neon host, `DEMO_RESET_BRANCH=krikbuzz-staging`, and the interactive phrase `RESET DEMO STAGING`. Verify the Neon branch in its dashboard before invoking it; never set this guard for production.
 
 ## Offline and voice features
 

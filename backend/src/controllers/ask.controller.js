@@ -33,12 +33,6 @@ export const askMatch = async (req, res, next) => {
         //2. GET match ID from URL
         const matchId = req.params.id
 
-        console.log("ASK MATCH DEBUG:", {
-            params: req.params,
-            matchId: req.params.id,
-            question
-        });
-        
         if (!matchId) {
     return res.status(400).json({
         message: "Match ID is required"

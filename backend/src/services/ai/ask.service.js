@@ -303,6 +303,32 @@ export const answerFromDatabase = (question, context) => {
     return null;
 };
 
+export const getSafeUnsupportedAnswer = (question, context) => {
+    const normalized = question.toLowerCase();
+    if (/\b(will|predict|forecast|weather|future|winner|who wins|next over)\b/.test(normalized)) {
+        return "Future outcomes and external conditions are not available from the stored match data.";
+    }
+    const numericalIntent = /\b(how many|how much|runs?|scored|score|wickets?|overs?|run rate|strike rate|economy|average|boundaries|boundary|fours?|sixes?|highest|lowest|best|total|count|centuries)\b/;
+    if (numericalIntent.test(normalized)) {
+        return "That statistic is not available in the current match data.";
+    }
+
+    const knownEntities = [context.match?.teamA, context.match?.teamB, ...context.batters.map((row) => row.name), ...context.bowlers.map((row) => row.name)]
+        .filter(Boolean).map((name) => name.toLowerCase());
+    const commonQuestionWords = new Set(["what", "who", "when", "where", "why", "which", "how", "can", "could", "would", "please", "tell", "does", "did", "is", "are", "the", "current", "match", "innings"]);
+    const capitalized = question.match(/\b[A-Z][a-z]{2,}\b/g) || [];
+    const unknownName = capitalized.some((word) => !commonQuestionWords.has(word.toLowerCase()) && !knownEntities.some((name) => name.includes(word.toLowerCase())));
+    if (unknownName && /\b(player|batter|bowler|did|has|about|performance|played)\b/i.test(question)) {
+        return "That player is not present in the current match data.";
+    }
+
+    const matchIntent = /\b(cricket|match|innings|score|run|wicket|over|bowler|batter|player|ball|delivery|team|leaderboard|prediction|commentary)\b/;
+    if (!matchIntent.test(normalized)) {
+        return "I can answer questions using the stored data for this match.";
+    }
+    return null;
+};
+
 
 // Call Groq for questions requiring natural-language reasoning
 const askGroq = async (question, matchContext) => {
@@ -458,6 +484,9 @@ export const askMatchQuestion = async ({
             source: "database"
         };
     }
+
+    const safeUnsupportedAnswer = getSafeUnsupportedAnswer(question, matchContext);
+    if (safeUnsupportedAnswer) return { answer: safeUnsupportedAnswer, source: "database_unavailable" };
 
     // 4. Use AI only when database rules cannot answer
     try {
