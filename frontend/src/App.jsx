@@ -3,10 +3,11 @@ import { Activity, ArrowDown, ArrowUpRight, Bell, Check, ChevronLeft, ChevronRig
 import { useLocation, useNavigate } from "react-router-dom";
 import { clearToken, getCurrentUser, getToken, logout } from "./services/auth";
 import { apiRequest, apiUrl, friendlyError } from "./services/api";
-import { loadOfflineScorecard, saveOfflineScorecard } from "./services/offlineScorecard";
+import { buildOfflineScorecardSnapshot, loadOfflineScorecard, saveOfflineScorecard } from "./services/offlineScorecard";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
 import Welcome from "./pages/Welcome";
+import OfflineScorecard from "./pages/OfflineScorecard";
 import { getSpeechRecognition, getVoiceErrorMessage, isVoiceSecureContext } from "./services/voice";
 import "./App.css";
 
@@ -230,9 +231,9 @@ function App() {
 
   useEffect(() => {
     if (!user || !match || historyMatchId !== matchId) return;
-    const snapshot = { match: { id: match.id, teamA: match.teamA, teamB: match.teamB, status: match.status, currentInnings: match.currentInnings }, stats, deliveries: deliveries.slice(0, 12), savedAt: new Date().toISOString() };
+    const snapshot = buildOfflineScorecardSnapshot(match, balls);
     void saveOfflineScorecard(snapshot).then(() => setOfflineSnapshot(snapshot)).catch(() => {});
-  }, [user, match, matchId, historyMatchId, stats, deliveries]);
+  }, [user, match, matchId, historyMatchId, stats, deliveries, balls]);
 
   const loadLeaderboard = useCallback(async () => {
     if (!matchId) return;
@@ -420,7 +421,7 @@ function App() {
 
   if (authLoading) return <div className="auth-wait" role="status"><span className="spinner" /> Restoring your session…</div>;
   if (!user && offlineLoading) return <div className="auth-wait" role="status"><span className="spinner" /> Checking saved scorecard…</div>;
-  if (!user && offlineSnapshot) return <main className="auth-shell"><section className="auth-card offline-scorecard"><span className="eyebrow">{offlineSnapshot.match.id === "demo" ? "DEMO SIMULATION · SAVED SCORECARD" : "Saved scorecard · offline"}</span><h1>{offlineSnapshot.match.teamA} vs {offlineSnapshot.match.teamB}</h1><p>Last saved {new Date(offlineSnapshot.savedAt).toLocaleString()}</p><div className="score-result"><strong>{offlineSnapshot.stats.runs}/{offlineSnapshot.stats.wickets}</strong><span>{offlineSnapshot.stats.overs} overs · innings {offlineSnapshot.match.currentInnings}</span></div><ol className="delivery-list">{offlineSnapshot.deliveries.map((ball) => <li key={ball.id || ball.seq}><b>{ball.overNumber}.{ball.deliveryNumber}</b> {ball.batter} · {ballText(ball)}{ball.commentary ? ` — ${ball.commentary}` : ""}</li>)}</ol><p role="status">{isOnline ? "This saved scorecard is available while match data reconnects." : "You are offline. This scorecard may be out of date."}</p><button className="button primary" onClick={() => setOfflineSnapshot(null)}>Sign in</button></section></main>;
+  if (!user && offlineSnapshot) return <OfflineScorecard snapshot={offlineSnapshot} isOnline={isOnline} onSnapshotChange={setOfflineSnapshot} onSignIn={() => { setOfflineSnapshot(null); navigate("/login"); }} onReturnHome={() => { setOfflineSnapshot(null); navigate("/welcome"); }} />;
   if (!user) {
     if (location.pathname === "/signup") return <Signup onSignup={onAuthenticated} onSwitchToLogin={() => navigate("/login")} />;
     if (location.pathname === "/login") return <Login onLogin={onAuthenticated} onSwitchToSignup={() => navigate("/signup")} />;
