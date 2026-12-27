@@ -101,7 +101,7 @@ process.once("SIGINT", () => { void shutdown("SIGINT"); });
 process.once("SIGTERM", () => { void shutdown("SIGTERM"); });
 
 // Start server
-server.listen(PORT, () => {
+server.listen(PORT, "0.0.0.0", () => {
     console.log(`Krikbuzz API is running on port ${PORT}`);
 
    void startDemoSimulator().catch((error) => {
